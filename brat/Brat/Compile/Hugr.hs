@@ -255,7 +255,7 @@ compileClauses parent ins ((matchData, rhs) :| clauses) = do
   didMatch outTys parent ins = gets bratGraph >>= \(ns,_) -> case M.lookup rhs ns of
     Just (BratNode (Box src tgt) _ _) -> do
       ctr@Ctr {parent=dfgId} <- freshNodeWithIO "DidMatch" parent
-      setOp dfgId (OpDFG (DFG (FunctionType (snd <$> ins) outTys bratExts) [{-("args", show ins)-}]))
+      setOp dfgId (OpDFG (DFG (FunctionType (snd <$> ins) outTys bratExts) []))
       compileBox ctr (src, tgt)
       for_ (zip (fst <$> ins) (Port dfgId <$> [0..])) addEdge
       pure $ zip (Port dfgId <$> [0..]) outTys
@@ -279,13 +279,13 @@ panic parent msg ins outTys = do
                              (FunctionType
                               [HTUSize, HTString]
                               [HTOpaque "prelude" "error" [] TBAny]
-                              []) []))
+                              []) [] [("source", "panic")]))
           (errSignal ++ errStr)
           [HTString]
   case errs of
     [err] -> let inRow = TASequence (TAType . snd <$> ins)
                  outRow = TASequence (TAType <$> outTys)
-                 op = CustomOp "prelude" "panic" sig [inRow, outRow]
+                 op = CustomOp "prelude" "panic" sig [inRow, outRow] [("source", "panic")]
              in addNodeWithInputs "Panic" (parent, OpCustom op) (err:ins) outTys
     _ -> error "wtf?"
 
@@ -382,7 +382,7 @@ compileWithInputs parent name = gets (M.lookup name . compiled) >>= \case
             Just (BratNode (Prim (ext,op)) _ [(_, VFun Kerny _)]) -> do
               default_edges
               <$>
-              addNode (show suffix) (parent, OpCustom (CustomOp ext op sig []))
+              addNode (show suffix) (parent, OpCustom (CustomOp ext op sig [] []))
             x -> error $ "Expected a Prim kernel node but got " ++ show x
         -- All other evaled things are turned into holes to be substituted later
 
@@ -673,7 +673,8 @@ compilePrimTest parent (port, ty) (PrimCtorTest c tycon unpackingNode outputs) =
                        "BRAT"
                        ("PrimCtorTest::" ++ show tycon ++ "::" ++ show c)
                        sig
-                       []))
+                       []
+                       [("source", "compilePrimTest")]))
   addEdge (port, Port testId 0)
   registerCompiled unpackingNode testId
   pure (Port testId 0, sumOut)
@@ -686,7 +687,7 @@ compilePrimTest parent port@(_, ty) (PrimLitTest tm) = do
   let sumOut = HTSum (SG (GeneralSum [[ty], []]))
   let sig = FunctionType [ty, ty] [sumOut] ["BRAT"]
   head <$> addNodeWithInputs ("PrimLitTest " ++ show tm)
-           (parent, OpCustom (CustomOp "BRAT" ("PrimLitTest::" ++ show ty) sig []))
+           (parent, OpCustom (CustomOp "BRAT" ("PrimLitTest::" ++ show ty) sig [] []))
            [port, loadPort]
            [sumOut]
 
@@ -694,9 +695,9 @@ compilePrimTest parent port@(_, ty) (PrimLitTest tm) = do
 constructorOp :: QualName -> QualName -> FunctionType -> HugrOp
 --constructorOp CBit CTrue (FunctionType [] [HTSum (SU (UnitSum 2))] _) = makeRowTag "constructorOp"
 constructorOp CVec CCons sig@(FunctionType [elemTy, _] _ _)
- = OpCustom (CustomOp "builtin" "Vec::cons" sig [TAType elemTy])
+ = OpCustom (CustomOp "builtin" "Vec::cons" sig [TAType elemTy] [("source", "constructorOp")])
 constructorOp CVec CSnoc sig@(FunctionType [_, elemTy] _ _)
- = OpCustom (CustomOp "builtin" "Vec::snoc" sig [TAType elemTy])
+ = OpCustom (CustomOp "builtin" "Vec::snoc" sig [TAType elemTy] [("source", "constructorOp")])
 
 undoPrimTest :: NodeId
              -> [TypedPort] -- The inputs we have to put back together

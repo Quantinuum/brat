@@ -314,7 +314,7 @@ convertNode hg nodeId = case getOp hg nodeId of
          , nodeMetas = convertMeta meta
          , nodeSignature = Just signature
          }))
-  (OpCustom (CustomOp "builtin" "fresh" _ _)) -> do
+  (OpCustom (CustomOp "builtin" "fresh" _ _ meta)) -> do
     let sig = FunctionType [] [HTQubit] ["tket.quantum"]
     outWires <- nodeOutputs hg nodeId
     pure (Just (M.Node
@@ -322,10 +322,10 @@ convertNode hg nodeId = case getOp hg nodeId of
          , inputs = []
          , outputs = outWires
          , regions = []
-         , nodeMetas = []
+         , nodeMetas = convertMeta meta
          , nodeSignature = Just (convertSig sig)
          }))
-  (OpCustom (CustomOp "builtin" "measure" _ _)) -> do
+  (OpCustom (CustomOp "builtin" "measure" _ _ _)) -> do
     let sig = convertSig (FunctionType [HTQubit] [HTUnit, HTBool] ["tket.quantum"])
     inWires <- nodeInputs hg nodeId
     outWires <- nodeOutputs hg nodeId
@@ -389,7 +389,7 @@ convertNode hg nodeId = case getOp hg nodeId of
          , nodeMetas = []
          , nodeSignature = Just sig
          }))
-  (OpCustom (CustomOp "builtin" "Vec::cons" _sig args)) -> case args of
+  (OpCustom (CustomOp "builtin" "Vec::cons" _sig args _)) -> case args of
     [ty] -> do
       nodeInputs hg nodeId >>= \case
        [hd, tl] -> do
@@ -398,7 +398,7 @@ convertNode hg nodeId = case getOp hg nodeId of
        _ -> error "Bad cons: Expected 2 inputs"
     _ -> error $ "Bad cons: Expected 1 type arg, got " ++ show args
 
-  (OpCustom (CustomOp "builtin" "Vec::snoc" sig args)) -> case args of
+  (OpCustom (CustomOp "builtin" "Vec::snoc" sig args meta)) -> case args of
     [ty] -> do
       inputs <- nodeInputs hg nodeId
       outputs <- nodeOutputs hg nodeId
@@ -432,12 +432,12 @@ convertNode hg nodeId = case getOp hg nodeId of
            , inputs = inputs
            , outputs = outputs
            , regions = [region]
-           , nodeMetas = []
+           , nodeMetas = convertMeta meta
            , nodeSignature = Just (convertSig sig)
            }))
        _ -> error "Confusing number of inputs/outputs"
     _ -> error "Bad args to snoc"
-  (OpCustom (CustomOp ext op sig args)) -> do
+  (OpCustom (CustomOp ext op sig args meta)) -> do
     inWires <- if null (input sig) then pure [] else nodeInputs hg nodeId
     outWires <- nodeOutputs hg nodeId
     pure (Just (M.Node
@@ -445,7 +445,7 @@ convertNode hg nodeId = case getOp hg nodeId of
          , inputs = inWires
          , outputs = outWires
          , regions = []
-         , nodeMetas = []
+         , nodeMetas = convertMeta meta
          , nodeSignature = Just (convertSig sig)
          }))
   (OpLoadConstant (LoadConstantOp ty)) -> case inEdges hg nodeId of
