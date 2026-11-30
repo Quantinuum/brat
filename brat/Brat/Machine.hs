@@ -1,10 +1,10 @@
-module Brat.Machine (runInterpreter) where
+module Brat.Machine (interpretGraph) where
 
 import Brat.Checker.Monad (CaptureSets)
 import Brat.Checker.Types (Store, initStore)
-import Brat.Compiler (compileToGraph)
 import Brat.Compile.Hugr
 import Brat.Constructors.Patterns
+import Brat.Load (VMod)
 import Brat.Naming (Name, Namespace, split)
 import Brat.Graph (Graph, NodeType (..), Node (BratNode), wiresTo, MatchSequence (..), PrimTest (..), TestMatchData (..), emptyGraph)
 import Brat.QualName (QualName(..), plain)
@@ -17,9 +17,10 @@ import qualified Data.HugrGraph as HG
 import Hasochism
 
 import Control.Monad.State (execState, gets, evalState)
+import Data.Foldable (for_)
 import qualified Data.Text.Lazy as T
 import Data.Maybe (fromMaybe, fromJust, isNothing)
-import Data.List (uncons)
+import Data.List (intercalate, uncons)
 import Data.List.NonEmpty (NonEmpty(..))
 import qualified Data.Map as M
 import qualified Data.Set as S
@@ -28,17 +29,20 @@ import Util (zipSameLength)
 
 type GraphInfo = (Graph, Store, Namespace, CaptureSets)
 
-runInterpreter :: [FilePath] -> String -> String -> IO (Either T.Text (HG.HugrGraph HG.NodeId))
-runInterpreter libDirs file runFunc = do
-    (root, (declEnv, _, st, outerGraph, capSets)) <- compileToGraph libDirs file
+interpretGraph :: (Namespace, VMod) -> String -> Either T.Text (HG.HugrGraph HG.NodeId)
+interpretGraph (root, (declEnv, _, st, outerGraph, capSets)) runFunc = do
     let venv = M.map fst declEnv
     --print (show outerGraph)
     let outPorts = [op | (NamedPort op _, _ty) <- venv M.! plain runFunc]
     let outTask = evalPorts (outerGraph, st, root, capSets) (B0 :< BratValues M.empty) B0 outPorts
     -- we hope outTask is a Finished. Or a Suspend.
-    pure $ case outTask of
+    case outTask of
       Finished [KernelV hugr] -> Right hugr
+      Finished vals -> Left $ T.pack $ "Finished with: " ++ showSpaced vals
       _ -> Left $ T.pack $ show outTask
+
+showSpaced :: [Value] -> String
+showSpaced = intercalate ", " . fmap show
 
 data Frame where
     BratValues :: EvalEnv -> Frame
@@ -87,7 +91,7 @@ data Task where
     -- A single Outport value is ready; searches for EvalPorts or DoSplices to use it.
     Use :: Value -> Task
     -- Finished computing a list of values (all outputs of one node);
-    -- searches for SelectFromNodeOutputs to use one, or is final result (of runInterpreter or ReturnTo).
+    -- searches for SelectFromNodeOutputs to use one, or is final result (of interpretGraph or ReturnTo).
     Finished :: [Value] -> Task
     -- Try the next clause in an Alternatives
     TryNextMatch :: Task
@@ -259,6 +263,7 @@ run gi fz t = run gi fz (Suspend [] t)
 
 runPrim :: Namespace -> (String, String) -> [Value] -> Maybe [Value]
 runPrim _ ("arith","i2f") [IntV v] = Just [FloatV (fromIntegral v)]
+runPrim ns ("tket", op) [FloatV th] | op `elem` ["Rx", "Ry", "Rz"] = Just [KernelV (makeParametrisedGateHugr ns op th 1)]
 runPrim ns ("tket", op) [FloatV th] | op `elem` ["CRx", "CRy", "CRz"] = Just [KernelV (makeParametrisedGateHugr ns op th 2)]
 runPrim _ _ _ = Nothing
 
@@ -268,27 +273,27 @@ makeParametrisedGateHugr ns op th nqubits =
    hugr $ flip execState (makeCS (emptyGraph, newRoot, initStore) (dfgHugr ns')) $ do
      parent <- gets (HG.getRoot . hugr)
      Ctr {parent,input,output} <- makeIO "" parent
-     onHugr $ HG.setOp input (OpIn (InputNode [HTQubit, HTQubit] []))
-     onHugr $ HG.setOp output (OpOut (OutputNode [HTQubit, HTQubit] []))
+     onHugr $ HG.setOp input (OpIn (InputNode io_qubits []))
+     onHugr $ HG.setOp output (OpOut (OutputNode io_qubits []))
      -- TODO: Make this a rotation (using hvRotation) when we use the actual TKET
      -- ops, we're just targeting dummy ops in the BRAT extension for the sake of
      -- getting things going until hugr is updated.
      constTh <- addNode "k_th" (parent, OpConst (ConstOp (hvFloat th)))
      th <- addNode "th" (parent, OpLoadConstant (LoadConstantOp hugrFloat))
      gate <- addNode "gate" (parent, addMetadata [("Our","Gate")] $ OpCustom gateOp)
-     addEdge (Port input 0, Port gate 0)
-     addEdge (Port input 1, Port gate 1)
+      -- Might be 1 or 2 inputs to the gate
+     for_ [0..nqubits-1] (\offset -> addEdge (Port input offset, Port gate offset))
      addEdge (Port constTh 0, Port th 0)
-     addEdge (Port th 0, Port gate 2)
-     addEdge (Port gate 0, Port output 0)
-     addEdge (Port gate 1, Port output 1)
+     addEdge (Port th 0, Port gate nqubits)
+     -- Might be 1 or 2 wires to the output
+     for_ [0..nqubits-1] (\offset -> addEdge (Port gate offset, Port output offset))
  where
   dfgHugr :: Namespace -> HG.HugrGraph HG.NodeId
   dfgHugr = evalState (HG.new "" (OpDFG (DFG signature [])))
 
   signature = FunctionType
-   { input = [HTQubit | _ <- [1..nqubits]]
-   , output = [HTQubit | _ <- [1..nqubits]]
+   { input = io_qubits
+   , output = io_qubits
    , extensions = bratExts
    }
 
@@ -296,13 +301,14 @@ makeParametrisedGateHugr ns op th nqubits =
    { extension = "BRAT" -- TODO: Make this "tket.quantum"
    , op_name = op
    , signature_ = FunctionType
-                  { input = [HTQubit | _ <- [1..nqubits]]
-                             ++ [hugrFloat] -- TODO: Make this hugrRotation
-                  , output = [HTQubit | _ <- [1..nqubits]]
+                  { input = io_qubits ++ [hugrFloat] -- TODO: Make this hugrRotation
+                  , output = io_qubits
                   , extensions = bratExts
                   }
    , args = []
    }
+
+  io_qubits = [HTQubit | _ <- [1..nqubits]]
 
 miniEval :: GraphInfo -> EvalEnv -> OutPort -> Value
 miniEval _ env x | Just v <- M.lookup x env = v
@@ -383,6 +389,7 @@ testCtor CBool CTrue (BoolV True) = Just []
 testCtor CBool CFalse (BoolV False) = Just []
 testCtor CNat CZero (IntV 0) = Just []
 testCtor CNat CSucc (IntV x) | x > 0 = Just [IntV (x - 1)]
+testCtor CNat CDoub (IntV x) | (half, 0) <- x `divMod` 2 = Just [IntV half]
 testCtor CThin CZero (IntV 0) = Just []
 testCtor CThin CSucc (IntV x) | x > 0 = Just [IntV (x - 1)]
 testCtor CThin CSucc (ThinConsV True th) = Just [th]
@@ -433,8 +440,8 @@ data BratThunk =
 instance Show Value where
   show (IntV x) = show x
   show (FloatV x) = show x
-  show (BoolV x) = show x
-  show (VecV xs) = show xs
+  show (BoolV x) = if x then "true" else "false" -- match Brat syntax
+  show (VecV xs) = "[" ++ showSpaced xs ++ "]"
   show (ThunkV (VectorisedThunks ths)) = "<vectorized thunk of " ++ show (length ths) ++ ">"
   show (ThunkV _) = "<thunk>"
   show (KernelV k) = "Kernel (" ++ show k ++ ")"

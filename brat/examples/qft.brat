@@ -5,31 +5,29 @@ ext "arith.i2f" to_float(Nat) -> Float
 pi :: Float
 pi = 3.1415926535897
 
+--!exec-hugr 7, 3
 entangle(n :: #, Nat)
       -> { Qubit, Vec(Qubit, n) -o
            Qubit, Vec(Qubit, n) }
 entangle(zero, _) = { q, qs => q, qs }
 entangle(succ(n), x) = {
-    |, uncons(n);
+    |, uncons;
     CRx(2.0 * pi / 2.0 ^ to_float(x)), |;
     swap, |;
     |, entangle(n, x + 1);
     swap, |;
-    |, recons(n)
+    |, recons
 }
 
+--!exec-hugr 5
 qft(n :: #) ->
    { Vec(Qubit, n) -o
      Vec(Qubit, n) }
 qft(zero) = { [] => [] }
 qft(succ(n)) = {
-    uncons(n);
+    uncons;
     H, |;
     entangle(n, 2);
-    |, qft(n);
-    recons(n)
+    |, qft;
+    recons
 }
-
---!exec-hugr
-test_qft(Vec(Qubit, 5)) -o Vec(Qubit, 5)
-test_qft = qft(5)

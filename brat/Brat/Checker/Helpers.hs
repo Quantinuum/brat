@@ -22,7 +22,7 @@ import Control.Monad ((>=>))
 import Control.Monad.Freer
 import Control.Monad.State.Lazy (StateT(..), runStateT)
 import Data.Bifunctor
-import Data.Foldable (foldrM)
+import Data.Foldable (foldrM, for_)
 import Data.Kind (Type)
 import Data.List (partition)
 import Data.Maybe (isJust)
@@ -277,10 +277,48 @@ getThunks Braty ((src, Right ty):rest) = do
   pure (node:nodes, unders <> unders', overs <> overs')
 getThunks Kerny ((src, Right ty):rest) = do
   ty <- awaitTypeDefinition ty
-  (src, ss :->> ts) <- vectorise Kerny (src,ty)
-  (node, unders, overs, _) <- let ?my = Kerny in anext "Splice" (Splice (end src)) (S0, Some (Zy :* S0)) ss ts
-  (nodes, unders', overs') <- getThunks Kerny rest
-  pure (node:nodes, unders <> unders', overs <> overs')
+  case ty of
+    -- Special case: when a classical function is called in a kernel context
+    -- that only takes kind arguments, we can infer the arguments.
+    -- E.g. a function with type:
+    --   `foo(X :: $, n :: #) -> { ... -o ... }`
+    -- can be called in a kernel either as:
+    --   `...; foo(x, y); ...`
+    -- or (the case handled here):
+    --   `...; foo; ...`
+    -- which will have the same result as writing:
+    --   `...; foo(!, !); ...`
+    --
+    -- TODO: We should extend this to handle deeper nesting of function calls
+    --       that eventually produce a kernel, so that we can write
+    --         `...; foo; ...`
+    --       and get the result of
+    --         `...; foo(!, !)(!)(!, !, !); ...`
+    --       if appropriate.
+    VFun Braty (bss :->> out@(RPr (_, VFun Kerny (_ :->> _)) R0))
+     | isRoAllKinds bss -> do
+       -- Eval the Braty function
+       (_, unders, [(kfunc, kty)], _) <- next "$!_prehope_eval" (Eval (end src))
+                                        (S0, Some (Zy :* S0)) bss out
+       fc <- req AskFC
+       for_ unders $ \(hungry, _) -> req (ANewDynamic (end hungry) fc)
+       -- Instantiate the kernel function rows with those ends
+       case kty of
+         Right (VFun Kerny (kss :->> kts)) -> do
+           -- Splice in the kernel produced by that function call
+           (node, kunders, kovers, _) <- anext "hopeful_splice" (Splice (end kfunc))
+                                         (S0, Some (Zy :* S0)) kss kts
+           (nodes, unders, overs) <- getThunks Kerny rest
+           pure (node:nodes, kunders <> unders, kovers <> overs)
+         _ -> error "impossible"
+    _ -> do
+     (src, ss :->> ts) <- vectorise Kerny (src,ty)
+     (node, unders, overs, _) <- let ?my = Kerny in
+                                   anext "Splice" (Splice (end src))
+                                   (S0, Some (Zy :* S0)) ss ts
+     (nodes, unders', overs') <- getThunks Kerny rest
+     pure (node:nodes, unders <> unders', overs <> overs')
+
 getThunks Braty ((src, Left (Star args)):rest) = do
   (node, unders, overs) <- case bwdStack (B0 <>< args) of
     Some (_ :* stk) -> do
@@ -290,6 +328,11 @@ getThunks Braty ((src, Left (Star args)):rest) = do
   (nodes, unders', overs') <- getThunks Braty rest
   pure (node:nodes, unders <> unders', overs <> overs')
 getThunks m ro = err $ ExpectedThunk (showMode m) (showRow ro)
+
+isRoAllKinds :: Ro Brat i j -> Bool
+isRoAllKinds R0 = True
+isRoAllKinds (RPr _ _) = False
+isRoAllKinds (REx _ ro) = isRoAllKinds ro
 
 -- The type given here should be normalised
 vecLayers :: Modey m -> Val Z -> Checking ([(Src, NumVal (VVar Z))] -- The sizes of the vector layers
@@ -405,20 +448,20 @@ natEqOrBust :: Ny i -> Ny j -> Either ErrorMsg (i :~: j)
 natEqOrBust n m | Just q <- testEquality n m = pure q
 natEqOrBust _ _ = Left $ InternalError "We can't count"
 
-rowToRo :: ToEnd t => Modey m -> [(String, t, BinderType m)] -> Stack Z End i -> Checking (Some (Ro m i :* Stack Z End))
+rowToRo :: ToEnd t => Modey m -> [(NamedPort t, BinderType m)] -> Stack Z End i -> Checking (Some (Ro m i :* Stack Z End))
 rowToRo _ [] stk = pure $ Some (R0 :* stk)
-rowToRo Kerny ((p, _, ty):row) S0 = do
+rowToRo Kerny ((p, ty):row) S0 = do
   ty <- eval S0 ty
   rowToRo Kerny row S0 >>= \case
-    Some (ro :* stk) -> pure . Some $ RPr (p, changeVar (ParToInx (AddZ Zy) S0) ty) ro :* stk
+    Some (ro :* stk) -> pure . Some $ RPr (portName p, changeVar (ParToInx (AddZ Zy) S0) ty) ro :* stk
 rowToRo Kerny _ (_ :<< _) = err $ InternalError "rowToRo - no binding allowed in kernels"
 
-rowToRo Braty ((p, _, Right ty):row) endz = do
+rowToRo Braty ((p, Right ty):row) endz = do
   ty <- eval S0 ty
   rowToRo Braty row endz >>= \case
-    Some (ro :* stk) -> pure . Some $ RPr (p, changeVar (ParToInx (AddZ (stackLen endz)) endz) ty) ro :* stk
-rowToRo Braty ((p, tgt, Left k):row) endz = rowToRo Braty row (endz :<< toEnd tgt) >>= \case
-  Some (ro :* stk) -> pure . Some $ REx (p, k) ro :* stk
+    Some (ro :* stk) -> pure . Some $ RPr (portName p, changeVar (ParToInx (AddZ (stackLen endz)) endz) ty) ro :* stk
+rowToRo Braty ((NamedPort end portName, Left k):row) endz = rowToRo Braty row (endz :<< toEnd end) >>= \case
+  Some (ro :* stk) -> pure . Some $ REx (portName, k) ro :* stk
 
 roToTuple :: Ro m Z Z -> Val Z
 roToTuple R0 = TNil
