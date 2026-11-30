@@ -313,7 +313,7 @@ makeParametrisedGateHugr ns op th nqubits =
 
   io_qubits = [HTQubit | _ <- [1..nqubits]]
 
--- Stuff that happens incidentally to pattern matching are sufficiently well
+-- Stuff that happens incidentally to pattern matching is sufficiently well
 -- behaved that we can evaluate them directly without the stack machine.
 miniEval :: GraphInfo -> EvalEnv -> OutPort -> Value
 miniEval _ env x | Just v <- M.lookup x env = v
