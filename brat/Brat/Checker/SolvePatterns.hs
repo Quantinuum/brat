@@ -19,6 +19,7 @@ import Bwd
 import Control.Monad.Freer
 import Hasochism
 import Brat.Syntax.Port (toEnd)
+import Util (expect)
 
 import Control.Monad (unless)
 import Data.Bifunctor (first)

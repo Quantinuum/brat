@@ -282,7 +282,7 @@ getThunks Kerny ((src, Right ty):rest) = do
     VFun Braty (bss :->> out@(RPr (_, VFun Kerny (_ :->> _)) R0))
      | isRoAllKinds bss -> do
        -- Eval the Braty function
-       (_, unders, [(kfunc, kty)], (_, Some ends)) <- next "$!_prehope_eval" (Eval (end src))
+       (_, unders, [(kfunc, kty)], (_, Some _ends)) <- next "$!_prehope_eval" (Eval (end src))
                                            (S0, Some (Zy :* S0)) bss out
        fc <- req AskFC
        for unders $ \(hungry, _) -> req (ANewDynamic (end hungry) fc)
