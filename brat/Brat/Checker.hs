@@ -572,7 +572,7 @@ check' FanIn (overs, (tgt, ty):unders) = do
             Just overs -> pure (((), ()), (overs, unders))
             Nothing -> typeErr ("Not enough inputs to make a vector of size " ++ show n)
       | otherwise -> typeErr $ "Can't fanout a Vec with non-constant length: " ++ show n
-    _ -> typeErr "Fanin ([\\/]) only applies to Vec"
+    _ -> typeErr $ "Fanin ([\\/]) only applies to Vec, not " ++ show ty
  where
   faninNodes :: Modey m
              -> Integer             -- The number of things left to pack up
