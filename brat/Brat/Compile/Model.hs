@@ -19,7 +19,6 @@ import Data.HugrGraph
 import qualified Data.Hugr as H
 import qualified Data.Hugr.Model as M
 
-
 data ModelState = State
  { ns :: Namespace
  , nameCount :: Int
@@ -246,6 +245,28 @@ convertNode hg nodeId = case getOp hg nodeId of
   (OpOut _) -> error "Output node"
   (OpCase _) -> error "Case node"
   (OpNoop _) -> pure Nothing
+{-
+                do
+    inputs <- nodeInputs hg nodeId
+    outputs <- nodeOutputs hg nodeId
+    sources <- freshInputLinks nodeId ((\_ -> Nothing) <$> inputs)
+    let region = M.Region
+         { kind = M.DFG
+         , sources = sources
+         , targets = sources
+         , children = []
+         , regionMetas = convertMeta [("source", "noop")]
+         , regionSignature = Nothing
+         }
+    pure $ Just $ M.Node
+      { op = M.Dfg
+      , inputs = inputs
+      , outputs = outputs
+      , regions = [region]
+      , nodeMetas = []
+      , nodeSignature = Nothing
+      }
+-}
   -- TODO: Not making the child here? And associating it with the symbol?
   (OpDefn (FuncDefn name _sig _fmeta)) -> case getChildren hg nodeId of
     [bodyId] -> case getOp hg bodyId of
@@ -346,18 +367,18 @@ convertNode hg nodeId = case getOp hg nodeId of
          , nodeMetas = []
          , nodeSignature = Just (M.Apply "core.fn"
                                  [M.List [M.Item (M.Var "prelude.qubit")]
-                                 ,M.List [M.Item (M.Var "tket.bool.bool")]
+                                 ,M.List [M.Item (M.Var "tket.measurement.Measurement")]
                                  ])
          })
 
         readOp = (M.Node
-         { op = M.Custom (M.Apply "tket.bool.read" [])
+         { op = M.Custom (M.Apply "tket.measurement.Read" [])
          , inputs = [tketBoolOut]
          , outputs = [bitOut]
          , regions = []
          , nodeMetas = []
          , nodeSignature = Just (M.Apply "core.fn"
-                                 [M.List [M.Item (M.Var "tket.bool.bool")]
+                                 [M.List [M.Item (M.Var "tket.measurement.Measurement")]
                                  ,M.List [M.Item (convertType HTBool)]
                                  ])
          })
@@ -437,6 +458,48 @@ convertNode hg nodeId = case getOp hg nodeId of
            }))
        _ -> error "Confusing number of inputs/outputs"
     _ -> error "Bad args to snoc"
+
+  (OpCustom (CustomOp "builtin" "Tuple::cons" _sig args _)) -> case args of
+    [ty] -> do
+      nodeInputs hg nodeId >>= \case
+       [hd, tl] -> do
+         outWires <- nodeOutputs hg nodeId
+         pure . Just $ customNode ListOp.Push [ty] [tl,hd] outWires
+       _ -> error "Bad cons: Expected 2 inputs"
+    _ -> error $ "Bad cons: Expected 1 type arg, got " ++ show args
+
+{-
+  (OpCustom (CustomOp "builtin" "uncons" _sig args)) -> case args of
+    [elemTy] -> do
+      inputs <- nodeInputs hg nodeId
+      outputs <- nodeOutputs hg nodeId
+      case (inputs, outputs) of
+        ([list], [hd,tl]) -> do
+          hdOpt <- ('%':).show <$> freshName
+          let pop = customNode ListOp.Pop [elemTy] [list] [tl, hdOpt]
+              insert = customNode ListOp.Insert [ty] [tl, zeroLink, hd] [out, eitherElem]
+              region = M.Region
+                { kind = M.DFG
+                , sources = inputs
+                , targets = outputs
+                , children = [const0, insert]
+                , regionMetas = []
+                , regionSignature = Just (convertSig sig)
+                }
+
+          pure (Just (M.Node
+            { op = M.Dfg
+            , inputs = inputs
+            , outputs = outputs
+            , regions = [region]
+            , nodeMetas = []
+            , nodeSignature = Just (convertSig sig)
+            }))
+          pure . Just $ customNode ListOp.Pop [elemTy] [list] [tl,hd]
+        xs -> error $ "Bad uncons wires: " ++ show xs
+    _ -> error $ "Bad uncons: Expected 1 type arg, got " ++ show args
+-}
+
   (OpCustom (CustomOp ext op sig args meta)) -> do
     inWires <- if null (input sig) then pure [] else nodeInputs hg nodeId
     outWires <- nodeOutputs hg nodeId
@@ -464,6 +527,31 @@ convertNode hg nodeId = case getOp hg nodeId of
       _ -> error "Expected a const node"
     _ -> error "Bad const node"
   (OpConst _) -> pure Nothing
+ {-
+  (OpMakeTuple (MakeTupleOp [])) -> error "todo"
+    outputs <- nodeOutputs hg nodeId
+    pure (Just (M.Node
+     { op = M.Custom (M.Apply "prelude.MakeTuple" [M.List [M.Item (convertType ty) | ty <- tys]])
+     , inputs = inputs
+     , outputs = outputs
+     , regions = []
+     , nodeMetas = []
+     , nodeSignature = Just (convertSig (FunctionType tys [HTTuple tys] []))
+     }))
+-}
+  (OpMakeTuple (MakeTupleOp tys)) -> do
+    inputs <- if null tys then pure [] else nodeInputs hg nodeId
+    outputs <- nodeOutputs hg nodeId
+    pure (Just (M.Node
+     { op = M.Custom (M.Apply "prelude.MakeTuple" [M.List [M.Item (convertType ty) | ty <- tys]])
+     , inputs = inputs
+     , outputs = outputs
+     , regions = []
+     , nodeMetas = []
+     , nodeSignature = Just (convertSig (FunctionType tys [HTTuple tys] []))
+     }))
+
+
   x -> error ("Unimplemented: emission of " ++ show x)
 
 {-

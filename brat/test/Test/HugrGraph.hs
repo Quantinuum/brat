@@ -1,7 +1,8 @@
 module Test.HugrGraph(getSpliceTests) where
 
 import Brat.Naming as N
-import Data.HugrGraph as H
+import Data.HugrGraph (HugrGraph, NodeId)
+import qualified Data.HugrGraph as H
 import Data.Hugr
 
 import Control.Monad.State (State, execState, get, runState, modify, state)

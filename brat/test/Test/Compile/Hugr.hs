@@ -15,7 +15,7 @@ import Test.Tasty.Providers.ConsoleFormat (noResultDetails)
 import Test.Tasty.Runners (FailureReason(..), Result(..), Outcome(..), TestTree(..))
 
 import Data.Hugr (isHole)
-import Data.HugrGraph (to_json, getOp, HugrGraph, getNodes)
+import Data.HugrGraph (getOp, HugrGraph, getNodes)
 import Brat.Compiler (compileFile, CompilingHoles(..))
 import Brat.Naming (root)
 
