@@ -48,3 +48,8 @@ concat([succ(n), xs -, x], [m, ys]) = concat([n, xs], [succ(m), x ,- ys])
 --!exec t[5,v[1,2,3,4,5]]
 test_concat1 :: TList(Nat)
 test_concat1 = concat([3, [1,2,3]],[2, [4,5]])
+
+--!exec [[2, true], [3, false], [4, true], [5, false]] --> 6
+matching(List([Nat, Bool])) -> Nat
+matching([]) = 0
+matching([n, b] ,- xs) = b, matching(xs) |> (true, m => n + m | false, m => m)
