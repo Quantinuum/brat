@@ -48,7 +48,7 @@ fun = { x, y => add(x, y) }
 type Deep(a, b) = [a, b]
 type X(a,b) = Deep(SwapPair(a, b), IdPair(a, b))
 
---!exec [[true, 1], [0, false]]
+--!exec t[t[true,1],t[0,false]]
 deep :: X(Nat, Bool)
 deep = [[true, 1], [0, false]]
 

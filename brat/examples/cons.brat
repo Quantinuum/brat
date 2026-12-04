@@ -38,7 +38,7 @@ uncons(cons(x, xs)) = x, xs
 
 -- However, on the right hand side, something that represents the right number
 -- of values can be used as the argument to a cons
---!exec [1, 2, 3]
+--!exec v[1,2,3]
 dup :: List(Int)
 dup = cons(uncons([1,2,3]))
 
@@ -46,7 +46,7 @@ dup = cons(uncons([1,2,3]))
 pair(Int, Int) -> [Int, Int]
 pair(a, b) = [a, b]
 
---!exec [1, 2]
+--!exec t[1,2]
 test :: [Int, Int]
 test = pair(twoThings)
 
