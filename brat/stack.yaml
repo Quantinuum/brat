@@ -1,5 +1,5 @@
-resolver: "lts-24.66"
-compiler: "ghc-9.10.3"
+resolver: "nightly-2026-12-02"
+compiler: "ghc-9.12.4"
 system-ghc: True
 
 packages:
