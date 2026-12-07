@@ -1,7 +1,7 @@
 import Brat.Compile.Model (toModelEnvelope)
 import Brat.Compiler
+import Brat.Machine (interpretGraph)
 import Brat.Naming (split, root)
-import Brat.Machine (runInterpreter)
 
 import qualified Data.Text.Lazy.IO as TIO (putStr)
 import Control.Monad (when)
@@ -10,15 +10,11 @@ import Options.Applicative
 data Options = Opt {
   ast     :: Bool,
   dot     :: String,
-  compile :: Bool,
   file    :: String,
   libs    :: String,
   raw     :: Bool,
   runFunc :: String
 }
-
-compileFlag :: Parser Bool
-compileFlag = switch (long "compile" <> short 'c' <> help "Compile to TIERKREIS")
 
 astFlag = switch (long "ast" <> help "Print desugared BRAT syntax tree")
 
@@ -31,7 +27,7 @@ libOption = strOption (long "lib" <> value "" <> help "Look in extra directories
 runFuncOption = strOption (long "run" <> value "" <> help "Run function with interpreter (must take no arguments)")
 
 opts :: Parser Options
-opts = Opt <$> astFlag <*> dotOption <*> compileFlag <*> strArgument (metavar "FILE") <*> libOption <*> rawFlag <*> runFuncOption
+opts = Opt <$> astFlag <*> dotOption <*> strArgument (metavar "FILE") <*> libOption <*> rawFlag <*> runFuncOption
 
 -- Parse a list of library directories delimited by a semicolon
 parseLibs :: String -> [String]
@@ -46,11 +42,12 @@ main = do
   when (ast || raw) $ printAST raw ast file
   let libDirs = parseLibs libs
   when (dot /= "") $ writeDot libDirs file dot
-  if compile then compileAndPrintFile libDirs file
-  else if runFunc == "" then printDeclsHoles libDirs file
+  if runFunc == "" then printDeclsHoles libDirs file
   else do
-    let (modelNS, newRoot) = split "v" root
-    result <- runInterpreter newRoot libDirs file runFunc
+    (ns,mod) <- compileToGraph root libDirs file
+    -- HACK: Add a 'v' to names for printing variables in the model representation
+    let (modelNS, newRoot) = split "v" ns
+    let result = interpretGraph (newRoot, mod) runFunc
     case result of
       Right hugr -> putStr (toModelEnvelope modelNS runFunc hugr)
       Left s -> TIO.putStr s

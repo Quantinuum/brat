@@ -1,7 +1,7 @@
-module Brat.Load (loadFilename
+module Brat.Load (checkDecl
+                 ,loadFilename
                  ,loadFiles
                  ,parseFile
-                 ,desugarEnv
                  ,VMod
                  ) where
 
@@ -108,11 +108,8 @@ checkDecl pre (VDecl FuncDecl{..}) to_define = (fnName -!) $ localFC fnLoc $ do
 
   getFunTy :: Some (Ro m Z) -> Checking (Maybe (Some (Modey :* Flip CTy Z)))
   getFunTy (Some (RPr (_, VFun my cty) R0)) = pure $ Just (Some (my :* Flip cty))
-  getFunTy (Some R0) = err $ EmptyRow name
+  getFunTy (Some R0) = err $ EmptyRow (show $ PrefixName pre fnName)
   getFunTy _ = pure Nothing
-
-  uname = PrefixName pre fnName
-  name = show uname
 
 loadAlias :: TypeAlias -> Checking (QualName, Alias)
 loadAlias (TypeAlias fc name args body) = localFC fc $ do
@@ -155,7 +152,7 @@ loadStmtsWithEnv ns (oldDeclEnv, oldHoles, oldStore, oldGraph, oldCaps) (fname, 
       (_, unders, overs, _) <- prefix -! next (show name) thing (S0, Some (Zy :* S0)) ins outs
       pure ((name, VDecl d{fnSig=sig}), (unders, overs))
   trackM "finished kind checking"
-  unless (length holes == 0) $ error "Should be no holes from kind-checking"
+  unless (null holes) $ error "Should be no holes from kind-checking"
   unless (M.null capSets) $ error "Should be no captures from kind-checking"
   -- A list of local functions (read: with bodies) to define with checkDecl
   let to_define = M.fromList [ (name, unders) | ((name, VDecl decl), (unders, _)) <- entries, fnLocality decl == Local ]

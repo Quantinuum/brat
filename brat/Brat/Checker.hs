@@ -3,6 +3,7 @@
 module Brat.Checker (checkBody
                     ,check
                     ,runChecking
+                    ,runWithGraph
                     ,kindCheck
                     ,kindCheckAnnotation
                     ,kindCheckRow
@@ -274,11 +275,9 @@ check' (Lambda c@(WC abstFC abst,  body) cs) (overs, unders) = do
   portNamesToBoundNames = fmap (\(n, (src, ty)) -> (n, (NamedPort (end src) n, ty)))
 
   mkSig :: ToEnd t => [(Src, BinderType m)] -> [(NamedPort t, BinderType m)] -> Checking (CTy m Z)
-  mkSig overs unders = rowToRo ?my (retuple <$> overs) S0 >>=
-    \(Some (inRo :* endz)) -> rowToRo ?my (retuple <$> unders) endz >>=
+  mkSig overs unders = rowToRo ?my overs S0 >>=
+    \(Some (inRo :* endz)) -> rowToRo ?my unders endz >>=
       \(Some (outRo :* _)) -> pure (inRo :->> outRo)
-
-  retuple (NamedPort e p, ty) = (p, e, ty)
 
   mkWires overs unders = case zipSameLength overs unders of
     Nothing -> err $ InternalError "Trying to wire up different sized lists of wires"
@@ -697,7 +696,7 @@ check' (Of n e) ((), unders) = case ?my of
                         typeErr $ unlines ["Got: Vector of length " ++ show n
                                           ,"Expected: " ++ expected]
         (elemUnders, vecUnders, rightUnders) -> do
-          (Some (_ :* stk)) <- rowToRo ?my [ (portName tgt, tgt, Right ty) | (tgt, ty) <- elemUnders ] S0
+          (Some (_ :* stk)) <- rowToRo ?my (map (second Right) elemUnders) S0
           case stk of
             S0 -> do
               (repConns, tgtMap) <- mkReplicateNodes n elemUnders
@@ -725,7 +724,7 @@ check' (Of n e) ((), unders) = case ?my of
             _ -> localFC (fcOf e) $ typeErr "No type dependency allowed when using `of`"
       Syny -> do
         (((), outputs), ((), ())) <- check e ((), ())
-        Some (_ :* stk) <- rowToRo ?my [(portName src, src, ty) | (src, ty) <- outputs] S0
+        Some (_ :* stk) <- rowToRo ?my outputs S0
         case stk of
           S0 -> do
             -- Use of `outputs` and the map returned here are nonsensical, but we're
@@ -836,7 +835,7 @@ checkClause my fnName cty clause = modily my $ do
           trackM $ "[[[[[[TestMatchData\n" ++ show match ++ "\n]]]]]]"
           pure (sol, match, patRo :->> outRo, fmap (Some . (patEz :*) . abstractEndz patEz) <$> defs)
 
-  for defs $ \((name, kind), Some (_ :* val)) -> trackM ("Def: " ++ show ((name, kind), val))
+  for_ defs $ \((name, kind), Some (_ :* val)) -> trackM ("Def: " ++ show ((name, kind), val))
 
   -- Now actually make a box for the RHS and check it
   ((boxPort, _ty), _) <- let ?my = my in makeBox (clauseName ++ "_rhs") rhsCty $ \(rhsOvers, rhsUnders) -> do
@@ -859,7 +858,7 @@ checkClause my fnName cty clause = modily my $ do
      -- would arise if we've not yet defined the outer src
      let vars = fst <$> sol
      env <- mkEnv vars rhsOvers
-     (localEnv (env <> defs) $ "$rhs" -! check @m (rhs clause) ((), rhsUnders))
+     localEnv (env <> defs) $ "$rhs" -! check @m (rhs clause) ((), rhsUnders)
   let NamedPort {end=Ex rhsNode _} = boxPort
   pure (match, rhsNode)
  where
@@ -883,8 +882,8 @@ checkClause my fnName cty clause = modily my $ do
          outPorts <- depOutPorts def
          srcAndTys <- for outPorts (\outport -> (NamedPort outport "",) <$> typeOfEnd Braty (ExEnd outport))
          zx <- pure $ foldl (\sol srcAndTy -> insert ("$" ++ show (end (fst srcAndTy)), srcAndTy) sol) zx srcAndTys
-         (sol, defs) <- worker (zx {-:< entry-}) sol
-         pure ({-(patVar, (src, Left k)):-}sol, ((patVar, k), def):defs)
+         (sol, defs) <- worker zx sol
+         pure (sol, ((patVar, k), def):defs)
     -- Pat vars beginning with '_' aren't in scope, we can ignore them
     -- (but if they're kinded they might come up later as the dependency of something else)
     worker zx (('_':_, _):sol) = worker zx sol
@@ -1164,7 +1163,7 @@ kindCheckRow' :: forall m n
               -> Checking (Int, VEnv, Some (Endz :* Ro m n))
 kindCheckRow' _ ez env (_,i) [] = pure (i, env, Some (ez :* R0))
 
-kindCheckRow' my nys env (name, i) ((Anon ty):rest) = kindCheckRow' my nys env (name, i) ((Named (show i) ty):rest)
+kindCheckRow' my nys env (name, i) ((Anon ty):rest) = kindCheckRow' my nys env (name, i) (Named (show i) ty:rest)
 kindCheckRow' Braty (ny :* s) env (name,i) ((Named p (Left k)):rest) = do -- s is Stack Z n
   let dangling = Ex name (ny2int ny)
   req (Declare (ExEnd dangling) Braty (Left k) Definable) -- assume none are SkolemConst??
@@ -1342,7 +1341,15 @@ runChecking :: VEnv
     -> Namespace
     -> Checking a
     -> Either Error (a, ([TypedHole], Store, Graph, CaptureSets))
-runChecking ve initStore ns m = do
+runChecking ve initStore ns = runWithGraph ve initStore ns mempty
+
+runWithGraph :: VEnv
+               -> Store
+               -> Namespace
+               -> Graph
+               -> Checking a
+               -> Either Error (a, ([TypedHole], Store, Graph, CaptureSets))
+runWithGraph ve initStore ns g m = do
   let ctx = Ctx { globalVEnv = ve
                 , store = initStore
                 -- TODO: fill with default constructors
@@ -1353,7 +1360,7 @@ runChecking ve initStore ns m = do
                 , hopes = M.empty
                 , dynamicSet = M.empty
                 , captureSets = M.empty
-                , graph = mempty
+                , graph = g
                 }
   (a, ctx, holes) <- handler (localNS ns m) ctx
   let tyMap = typeMap $ store ctx
@@ -1366,6 +1373,7 @@ runChecking ve initStore ns m = do
     -- show multiple error locations
     hs@((_,fc):_) -> Left $ Err (Just fc) (RemainingNatHopes (show . fst <$> hs))
  where
-  isNatKinded tyMap e = case tyMap M.! (InEnd e) of
+  isNatKinded tyMap e = case tyMap M.! InEnd e of
     (EndType Braty (Left Nat), _) -> True
     _ -> False
+

@@ -154,7 +154,6 @@ test-suite tests
   other-modules:       Test.Abstractor,
                        Test.Config,
                        Test.Checking,
-                       Test.Compile.Hugr,
                        Test.Elaboration,
                        Test.Examples,
                        Test.Failure,
@@ -169,8 +168,7 @@ test-suite tests
                        Test.Util,
                        Test.ValidatorVersion
 
-  build-depends:       aeson,
-                       base <5,
+  build-depends:       base <5,
                        brat,
                        tasty,
                        tasty-hunit,

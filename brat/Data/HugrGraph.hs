@@ -7,11 +7,9 @@ module Data.HugrGraph(NodeId,
                       setFirstChildren,
                       setOp, getParent, getOp,
                       addEdge, addOrderEdge,
-                      addNode, addEdge',
-                      splice, splice_new, splice_prepend, inlineDFG,
-                      getChildren,
-                      inEdges, outEdges,
-                      liftNS,
+                      splice, spliceNew, splicePrepend, inlineDFG,
+                      getChildren, inEdges, outEdges,
+                      liftNS, addNode, addEdge',
                       registerNoOutputs
                      ) where
 
@@ -32,7 +30,7 @@ getRoot :: HugrGraph n -> n
 getRoot HugrGraph {root} = root
 
 getNodes :: HugrGraph n -> [n]
-getNodes HugrGraph {parents, root} = root : M.keys parents
+getNodes HugrGraph {parents, root} = root:M.keys parents
 
 data HugrGraph n = HugrGraph {
     root :: n,
@@ -147,7 +145,7 @@ getOp HugrGraph {nodes} n = bang "getOp" nodes n
 -- We expect the new Hugr to be DFG-rooted with the same signature as the hole
 -- being replaced, although this is not enforced.
 splice :: forall m n. (Ord n, Ord m) => n -> HugrGraph m -> (m -> n) -> State (HugrGraph n) ()
-splice hole add non_root_k = modify $ \host -> case (M.lookup hole (nodes host) >>= isHole) of
+splice hole add non_root_k = modify $ \host -> case M.lookup hole (nodes host) >>= isHole of
   Just (hostIdx, hostSig) -> case M.lookup (root add) (nodes add) of
     -- We could inline the DFG here, which could be done more efficiently (iterating through
     -- nodes of `add` but not the host), but for now we just splice in the DFG in place
@@ -246,8 +244,8 @@ data UnifySpliceTypeResult a
 -- Replace the specified hole of the host Hugr (in the State monad), with a new Hugr,
 -- where both have NodeId keys, by prefixing the new Hugr's keys with the NodeId of
 -- the hole
-splice_prepend :: NodeId -> HugrGraph NodeId -> State (HugrGraph NodeId) ()
-splice_prepend hole add = splice hole add (keyMap !)
+splicePrepend :: NodeId -> HugrGraph NodeId -> State (HugrGraph NodeId) ()
+splicePrepend hole add = splice hole add (keyMap M.!)
  where
   prefixRoot :: NodeId -> NodeId
   prefixRoot (NodeId (MkName ids)) = let NodeId (MkName rs) = hole in NodeId $ MkName (rs ++ ids)
@@ -260,8 +258,8 @@ splice_prepend hole add = splice hole add (keyMap !)
 -- Replace the specified hole of a host Hugr (in the State monad, with NodeId keys) with
 -- a new Hugr of any key type, using a Namespace to generate a fresh NodeId for each node
 -- of the new Hugr
-splice_new :: forall n. (Ord n, Show n) => NodeId -> HugrGraph n -> State (HugrGraph NodeId, Namespace) ()
-splice_new hole add = modify $ \(host, ns) ->
+spliceNew :: forall n. (Ord n, Show n) => NodeId -> HugrGraph n -> State (HugrGraph NodeId, Namespace) ()
+spliceNew hole add = modify $ \(host, ns) ->
   let
    (ns_out, keyMap) = foldr newMapping (ns, M.empty) (M.keys (parents add))
    newMapping :: n -> (Namespace, M.Map n NodeId) -> (Namespace, M.Map n NodeId)
@@ -292,7 +290,7 @@ inlineDFG dfg = get >>= \h -> case M.lookup dfg (nodes h) of
       -- or combine with splicing so we only iterate through the inserted
       -- hugr (which we do anyway) rather than the host.
       parents = M.fromList [(n, if p==dfg then newp else p)
-                          | (n,p) <- M.assocs (parents h), not (elem n to_remove)]
+                          | (n,p) <- M.assocs (parents h), n `notElem` to_remove]
     }
   other -> error $ "Expected DFG, found " ++ show other
  where
@@ -314,7 +312,7 @@ takeInEdges tgt = do
   removeFromOutList [] _ = error "Out-edge not found"
   removeFromOutList (e:es) e' | e == e' = es
   removeFromOutList ((outport, _):_) (outport', _) | outport == outport' = error "Wrong out-edge"
-  removeFromOutList (e:es) r = e:(removeFromOutList es r)
+  removeFromOutList (e:es) r = e:removeFromOutList es r
 
 takeOutEdges :: forall n. Ord n => n -> State (HugrGraph n) [(Int, PortId n)]
 takeOutEdges src = do
@@ -332,7 +330,7 @@ takeOutEdges src = do
   removeFromInList [] _ = error "In-edge not found"
   removeFromInList (e:es) e' | e==e' = es
   removeFromInList ((_, inport):_) (_,inport') | inport == inport' = error "Wrong in-edge"
-  removeFromInList (e:es) r = e:(removeFromInList es r)
+  removeFromInList (e:es) r = e:removeFromInList es r
 
 --------------------------------------------------------------------------------
 ------------------------------------ Querying ----------------------------------
@@ -347,6 +345,3 @@ inEdges hg n = bang ("inEdges: " ++ show n) (edges_in hg) n
 
 outEdges :: Ord n => HugrGraph n -> n -> [(Int, PortId n)]
 outEdges hg n = bang "outEdges" (edges_out hg) n
-
--- nodeInputs :: HugrGraph -> NodeId -> [NodeId]
--- nodeInputs hg

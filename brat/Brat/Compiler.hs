@@ -1,40 +1,29 @@
 module Brat.Compiler (printAST
                      ,printDeclsHoles
                      ,writeDot
-                     ,compileFile
-                     ,compileAndPrintFile
                      ,compileToGraph
                      ,CompilingHoles(..)
                      ) where
 
-import Brat.Checker.Types (TypedHole, Modey(Kerny), VEnv)
-import Brat.Compile.Hugr
-import Brat.Compile.Model (toModelEnvelope)
+import Brat.Checker.Types (TypedHole)
 import Brat.Dot (toDotString)
 import Brat.Elaborator
 import Brat.Error
-import Brat.Graph(Graph, Node(BratNode), NodeType(Box, Id))
 import Brat.Load
-import Brat.Naming (Namespace, root, split, Name)
-import Brat.QualName (QualName)
-import Brat.Syntax.Port (NamedPort(..), OutPort(..), InPort(..))
-import Brat.Syntax.Value (Val(VFun))
+import Brat.Naming (Namespace, root, split)
+import Brat.Syntax.Raw (desugarEnv)
 
-import Control.Exception (evaluate)
-import Control.Monad (forM, when)
+import Control.Monad (forM_, when)
 import Control.Monad.Except
 import Data.List (intercalate)
 import qualified Data.Map as M
-import Data.Foldable (for_)
-import Data.HugrGraph (HugrGraph, NodeId)
-import System.Exit (die)
 
 printDeclsHoles :: [FilePath] -> String -> IO ()
 printDeclsHoles libDirs file = do
   env <- runExceptT $ loadFilename root libDirs file
   (declEnv, holes, _, _, _) <- eitherIO env
   putStrLn "Decls:"
-  forM (M.toList declEnv) $ \(name, (src_tys, _vdecl)) ->
+  forM_ (M.toList declEnv) $ \(name, (src_tys, _vdecl)) ->
     putStrLn $ show name ++ " :: " ++ intercalate ", " (map (show . snd) src_tys)
   putStrLn ""
   putStrLn "Holes:"
@@ -85,38 +74,3 @@ compileToGraph ns libDirs file = do
   let (checkRoot, newRoot) = split "checking" ns
   env <- runExceptT $ loadFilename checkRoot libDirs file
   (newRoot,) <$> eitherIO env
-
--- Map from box name to (compiled hugr, list of hole nodes in it)
-type CompilationResult = M.Map Name (HugrGraph NodeId, [NodeId])
-
-compileFile :: Namespace -> [FilePath] -> String -> IO (Either CompilingHoles CompilationResult)
-compileFile ns libDirs file = do
-  (newRoot, (declEnv, holes, st, outerGraph, _)) <- compileToGraph ns libDirs file
-  let venv = M.map fst declEnv
-  case holes of
-    [] -> let box_decls = (M.keys declEnv) >>= (findBoxes venv outerGraph)
-          in Right <$> (evaluate -- turns 'error' into IO 'die'
-            $ M.fromList [(n, let (hugr, holes) = compileKernel (newRoot, st, outerGraph) "root" n
-                               in (hugr, map fst holes))
-                         | n <- box_decls])
-    hs -> pure $ Left (CompilingHoles hs)
- where
-  findBoxes :: VEnv -> Graph -> QualName -> [Name]
-  findBoxes venv (ns, es) name = case M.lookup name venv of
-        Nothing -> error $ (show name) ++ ".... not found in VEnv"
-        Just vals -> vals >>= \(NamedPort (Ex n _) _, _) -> case M.lookup n ns of
-            Just (BratNode Id _ _) ->
-               [src | (Ex src 0, _, In tgt _) <- es, tgt == n, isKernelBox src ns]
-            _ -> []
-  isKernelBox :: Name -> M.Map Name Node -> Bool
-  isKernelBox name ns
-    | Just (BratNode (Box _ _ ) [] [(_, VFun Kerny _cty)]) <- M.lookup name ns = True
-    | otherwise = False
-
-compileAndPrintFile :: [FilePath] -> String -> IO ()
-compileAndPrintFile libDirs file = compileFile root libDirs file >>= \case
-  Right hs -> for_ (M.toList hs) $ \(n, (hugr, splices)) -> do
-    putStrLn $ "Compiled box: " ++ show n
-    putStrLn (toModelEnvelope (fst (split "v" root)) "main" hugr)
-    putStrLn $ "With splices: " ++ show splices
-  Left err -> die (show err)
