@@ -570,49 +570,6 @@ check' FanOut ((p, ty):overs, ()) = do
     mkRhsTy :: Integer -> Val Z -> CTy m Z
     mkRhsTy n elTy = nRo n elTy R0 :->> nRo n elTy R0
 
-{-
-  emptyVecTy = TVec elTy (VNum (nConstant 0))
-
-  fanoutNodes :: Modey m -> Integer -> (Src, BinderType m) -> (Val Z, Val Z)
-              -> Checking [(Src, BinderType m)]
-  fanoutNodes _ n input (vecTy, elTy) = do
-    let rhsTy = mkRhsTy n elTy
-    (_, idUnders, idOvers, _) <- anext "useless_id"
-                                 Id
-                                 (S0, Some (Zy :* S0))
-                                 (nRo n elTy R0)
-                                 (nRo n elTy R0)
-
-    (_, [(emptyVecTgt, _)], _, _) <- anext "discard_empty"
-                                     (Prim ("collections.list", "discard_empty"))
-                                     (S0, Some (Zy :* S0))
-                                     (RPr ("vec", emptyVecTy) R0)
-                                     R0
-
-
-    ((NamedPort (Ex rhs _) _, _), ()) <- makeBox "fanoutRHS" rhsTy $
-      \(overs, unders) -> do
-          let (elems, emptyVecSrc) = fromJust $ viewR overs
-          for_ (fromJust $ zipSameLength elems idUnders)
-               (\((o,_), (u,_)) -> req $ Wire (end o, elTy, end u))
-          for_ (fromJust $ zipSameLength idOvers unders)
-               (\((o,_), (u,_)) -> req $ Wire (end o, elTy, end u))
-          wire (fst emptyVecSrc, emptyVecTy, emptyVecTgt)
-
-    (matchSeq, _) <- mkMatchSeq elTy n input B0 B0 <&> (($ [input]) *** fst)
-    let pmNode = PatternMatch ((matchSeq, rhs) :| [])
-    (_, [(vecIn, _)], fanoutOvers, _) <- anext "fanout" pmNode (S0, Some (Zy :* S0))
-                                         (RPr ("vec", vecTy) R0)
-                                         (nRo n elTy R0)
-    wire (p, vecTy, vecIn)
-
-    pure fanoutOvers
-   where
-    mkRhsTy :: Integer -> Val Z -> CTy m Z
-    mkRhsTy n elTy = nRo n elTy (RPr ("empty", emptyVecTy) R0) :->> nRo n elTy R0
-
-    emptyVecTy = TVec elTy (VNum (nConstant 0))
--}
   nRo :: Integer -> Val Z -> Ro m Z Z -> Ro m Z Z
   nRo 0 _ ro = ro
   nRo n ty ro = RPr (show n, ty) (nRo (n - 1) ty ro)
@@ -1376,4 +1333,3 @@ runWithGraph ve initStore ns g m = do
   isNatKinded tyMap e = case tyMap M.! InEnd e of
     (EndType Braty (Left Nat), _) -> True
     _ -> False
-
