@@ -197,12 +197,13 @@ evalNode gi@(g@(nodes, _), st, root, cs) fz n ins = case mapLup "evalNode" nodes
           capturedSrcs = S.fromList [src | (NamedPort src _name, _ty) <- concat (M.elems captureSet)]
       in run gi fz (Finished [ThunkV $ BratClosure (captureEnv fz capturedSrcs) src tgt])
   (BratNode (PatternMatch (c:|cs)) _ _) -> run gi (fz :< Alternatives (c:cs) ins) TryNextMatch
-  (BratNode (Constructor c) _ _) -> run gi fz (Finished [evalConstructor c ins])
+  (BratNode (Constructor c) _ [(_,ty)]) -> run gi fz (Finished [evalConstructor ty c ins])
   (BratNode (Dummy _) _ _) -> run gi fz (Finished [DummyV])
   (BratNode (Prim (ext, op)) [] [(_, VFun Braty cty)]) -> run gi fz (Finished [ThunkV (BratPrim ext op cty)])
---  (BratNode (Selector stor) _ _) -> case (stor, ins) of
---      (PrefixName [] "cons", [VecV (x:xs)]) -> run gi fz (Finished [x, VecV xs])
---      (PrefixName [] "snoc", [VecV xs]) -> run gi fz (Finished [VecV (init xs), last xs])
+  (BratNode (Selector stor) [(_,VCon tycon _)] _)
+   | [in_] <- ins
+   , Just vs <- testCtor tycon stor in_
+   = run gi fz (Finished vs)
   (BratNode Replicate _ _) -> case ins of
     [IntV n, elem] -> run gi fz (Finished [VecV (replicate n elem)])
   (BratNode MapFun _ _) -> case ins of
@@ -350,7 +351,7 @@ miniEval gi@((nodes, _), _, _, _) env (Ex node 0) =
   in  case mapLup "miniEval" nodes node of
         BratNode (ArithNode op) _ _ -> evalArith op inputs
         BratNode (Const x) _ _ -> evalSimpleTerm x
-        BratNode (Constructor c) _ _ -> evalConstructor c inputs
+        BratNode (Constructor c) _ [(_,ty)] -> evalConstructor ty c inputs
         BratNode Id _ _ | [v] <- inputs -> v
         nw -> error $ "miniEval: " ++ show nw ++ " " ++ show node
 miniEval gi@((nodes, _), _, _, _) env (Ex node _p) =
@@ -362,26 +363,28 @@ miniEval gi@((nodes, _), _, _, _) env (Ex node _p) =
 --        BratNode (Constructor c) _ _ -> evalConstructor c inputs
 --        BratNode Id _ _ | [v] <- inputs -> v
 
-evalConstructor :: QualName -> [Value] -> Value
-evalConstructor CTrue [] = BoolV True
-evalConstructor CFalse [] = BoolV False
-evalConstructor CZero [] = IntV 0
-evalConstructor CSucc [IntV n] = IntV (n + 1)
-evalConstructor CSucc [th@(ThinConsV _ _)] = ThinConsV True th
-evalConstructor COmit [th] = ThinConsV False th
-evalConstructor CDoub [IntV n] = IntV (2 * n)
-evalConstructor CFull [IntV n] = IntV ((2 ^ n) - 1)
-evalConstructor CNil [] = VecV []
-evalConstructor CCons [hd, VecV tl] = VecV (hd:tl)
-evalConstructor CSnoc [VecV tl, hd] = VecV (tl ++ [hd])
-evalConstructor CConcatEqEven [VecV ls, VecV rs] = VecV (ls ++ rs)
-evalConstructor CRiffle [VecV evens, VecV odds] = VecV (riffle evens odds)
+evalConstructor :: Val Z -> QualName -> [Value] -> Value
+evalConstructor _ CTrue [] = BoolV True
+evalConstructor _ CFalse [] = BoolV False
+evalConstructor _ CZero [] = IntV 0
+evalConstructor _ CSucc [IntV n] = IntV (n + 1)
+evalConstructor _ CSucc [th@(ThinConsV _ _)] = ThinConsV True th
+evalConstructor _ COmit [th] = ThinConsV False th
+evalConstructor _ CDoub [IntV n] = IntV (2 * n)
+evalConstructor _ CFull [IntV n] = IntV ((2 ^ n) - 1)
+evalConstructor TUnit CNil [] = TupleV []
+evalConstructor _ CNil [] = VecV []
+evalConstructor _ CCons [hd, TupleV tl] = TupleV (hd:tl)
+evalConstructor _ CCons [hd, VecV tl] = VecV (hd:tl)
+evalConstructor _ CSnoc [VecV tl, hd] = VecV (tl ++ [hd])
+evalConstructor _ CConcatEqEven [VecV ls, VecV rs] = VecV (ls ++ rs)
+evalConstructor _ CRiffle [VecV evens, VecV odds] = VecV (riffle evens odds)
  where
   riffle [] [] = []
   riffle (e:es) (o:os) = e:o:riffle es os
-evalConstructor CQubit [] = DummyV
-evalConstructor CConcatEqOdd [VecV ls, mid, VecV rs] = VecV (ls ++ mid:rs)
-evalConstructor name _ = error $ "Internal error: Unhandled constructor " ++ show name
+evalConstructor _ CQubit [] = DummyV
+evalConstructor _ CConcatEqOdd [VecV ls, mid, VecV rs] = VecV (ls ++ mid:rs)
+evalConstructor _ name _ = error $ "Internal error: Unhandled constructor " ++ show name
 
 doAllTests :: EvalEnv -> [(Src, PrimTest (BinderType Brat))] -> Maybe EvalEnv
 doAllTests env [] = Just env
@@ -438,6 +441,8 @@ testCtor CThin COmit (ThinConsV False th) = Just [th]
 testCtor CVec CNil (VecV []) = Just []
 testCtor CVec CCons (VecV (v:vs)) = Just [v, VecV vs]
 testCtor CVec CSnoc (VecV vs@(_:_)) = Just [VecV (init vs), last vs]
+testCtor CCons CCons (TupleV (x:xs)) = Just [x, TupleV xs]
+testCtor CNil CNil (TupleV []) = Just []
 testCtor CList CNil (VecV []) = Just []
 testCtor CList CCons (VecV (v:vs)) = Just [v, VecV vs]
 testCtor CVec CConcatEqEven (VecV vs) = do
@@ -471,6 +476,7 @@ data Value =
   | ThinConsV Bool Value
   | DummyV
   | StringV String
+  | TupleV [Value]
 
 data BratThunk =
     -- this might want to be [EvalEnv] or something like that
@@ -486,10 +492,11 @@ instance Show Value where
   show (BoolV x) = if x then "true" else "false" -- match Brat syntax
   show (VecV xs) = "[" ++ showSpaced xs ++ "]"
   show (ThunkV (VectorisedThunks ths)) = "<vectorized thunk of " ++ show (length ths) ++ ">"
-  show (ThunkV th) = "<" ++ show th ++ ">"
+  show (ThunkV _th) = "<thunk>"
   show (KernelV k) = "Kernel (" ++ show k ++ ")"
   show (ThinConsV b val) = (if b then "1" else "0") ++ "-" ++ show val
   show DummyV = "Dummy"
   show (StringV str) = show str
+  show (TupleV xs) = '[' : showSpaced xs ++ "]"
 
 type EvalEnv = M.Map OutPort Value
