@@ -1,4 +1,4 @@
-module Test.Examples (getExamplesTests) where
+module Test.Examples (getExamplesTestsAndOutputFiles) where
 
 import Brat.Checker (runWithGraph, check)
 import Brat.Checker.Helpers (next, rowToRo)
@@ -28,7 +28,7 @@ import Hasochism (N(..), Ny(..), Some(..), (:*)(..))
 
 import Bwd
 import Control.Exception (catch)
-import Control.Monad (when, unless)
+import Control.Monad (foldM, unless, when)
 import Data.Bifunctor (first)
 import qualified Data.ByteString as BS
 import Data.ByteString.Char8 (pack)
@@ -40,7 +40,7 @@ import qualified Data.Text.Lazy as T
 import qualified Data.Map as M
 import qualified Data.Set as S
 import qualified Data.List as L
-import Data.Maybe (fromJust, isJust)
+import Data.Maybe (catMaybes, fromJust, isJust)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath
 import Test.Tasty
@@ -129,9 +129,13 @@ makeTestFunc nsmod func_name (Just arg_expr) = do
       newNsmod = (ns, (newDeclEnv, oldHoles, newStore, newGraph, oldCaps))
   pure (newNsmod, test_func_name)
 
-funcTest :: (Namespace, VMod) -> String -> String -> FunctionTestType -> TestTree
+funcTest :: (Namespace, VMod) -> String -> String -> FunctionTestType -> (Maybe FilePath, TestTree)
 funcTest nsmod path func_name testTy = case testTy of
-  SaveHugr arg_expr -> testCaseInfo func_name $ do
+  SaveHugr arg_expr ->
+    -- TODO multiple tests of the same function will overwrite each other here,
+    -- we need to pass in an ordinal, line number, or something.
+    let outFile = outputDir </> dropExtension (takeFileName path) ++ "_" ++ func_name <.> "hugr" in
+    (Just outFile,) $ testCaseInfo func_name $ do
         let args = if T.null arg_expr then Nothing else Just arg_expr
         (nsmod@(ns,_), func_to_call) <- case makeTestFunc nsmod func_name args of
                   Left err -> assertFailure err
@@ -141,14 +145,11 @@ funcTest nsmod path func_name testTy = case testTy of
               Right hugr -> pure hugr
         null (getHoles hugr) @? "holes in hugr"
         -- output the hugr for validation
-        -- TODO multiple tests of the same function will overwrite each other here,
-        -- we need to pass in an ordinal, line number, or something.
-        let outFile = outputDir </> dropExtension (takeFileName path) ++ "_" ++ func_to_call <.> "hugr"
         createDirectoryIfMissing False outputDir
         BS.writeFile outFile $! (pack $ toModelEnvelope ns "SaveHugr" hugr)
         pure $ "Written hugr to " ++ outFile ++ " pending validation"
-  XfailOutput args out -> expectFail (funcTest nsmod path func_name (Output args out))
-  Output args out -> testCase func_name $ do
+  XfailOutput args out -> (Nothing,) $ expectFail (snd (funcTest nsmod path func_name (Output args out)))
+  Output args out -> (Nothing,) $ testCase func_name $ do
         let expectedOutput = interpreterOutputPrefix ++ T.unpack (T.strip out)
         (nsmod, func_to_call) <- case makeTestFunc nsmod func_name args of
                   Left err -> assertFailure $ "Could not check args for " ++ func_name ++ ": " ++ err
@@ -166,29 +167,36 @@ findNameNotIn ss cand | notMem cand = cand
 compilePrefix = "test/compilation"
 compileOutputDir = compilePrefix </> "output"
 
-getExamplesTests :: IO TestTree
-getExamplesTests =  do
+getExamplesTestsAndOutputFiles :: IO ([FilePath], TestTree)
+getExamplesTestsAndOutputFiles =  do
   paths <- findByExtension [".brat"] "examples"
-  testGroup "examples" <$> mapM (\path -> readFile path >>= testTreeForFile path) paths
+  (outFiles, trees) <- foldM helper ([], []) paths
+  pure (catMaybes outFiles, testGroup "examples" trees)
  where
-  testTreeForFile :: String -> String -> IO TestTree
+  helper :: ([Maybe FilePath], [TestTree]) -> FilePath -> IO ([Maybe FilePath], [TestTree])
+  helper (outFiles, trees) newPath = do
+    file <- readFile newPath
+    (newOutFiles, newTree) <- testTreeForFile newPath file
+    pure (outFiles ++ newOutFiles, newTree : trees)
+
+  testTreeForFile :: String -> String -> IO ([Maybe FilePath], TestTree)
   testTreeForFile path cts
     | "--!xfail-parsing" `L.isPrefixOf` cts =
-      pure $ testGroup (show path) [expectFail parseTest]
+      pure ([], testGroup (show path) [expectFail parseTest])
     |  "--!xfail-checking" `L.isPrefixOf` cts =
-      pure $ testGroup (show path) [parseTest, expectFail checkTest]
+      pure ([], testGroup (show path) [parseTest, expectFail checkTest])
     | otherwise = do
       maybe_mod <- catch (compileToGraph N.root [] path <&> Just) (\(e :: IOError) -> pure Nothing)
       let interpreterTests = case maybe_mod of
-            Nothing -> [testCaseInfo "execution" $ pure "SKIPPED as did not compile"]
+            Nothing -> [(Nothing, testCaseInfo "execution" $ pure "SKIPPED as did not compile")]
             Just nsmod -> testLinesWithFunc <&> (\(testLine, func_name) -> funcTest nsmod path func_name (parseDirective testLine))
       pure $ if null trailingTestLines then
         case interpreterTests of
-          [] -> testGroup (show path) [checkTest]
-          intTests -> sequentialTestGroup path AllSucceed
-              (checkTest:[testGroup "execution" intTests])
+          [] -> ([],) $ testGroup (show path) [checkTest]
+          intTests -> (fst <$> intTests,) $ sequentialTestGroup path AllSucceed
+              (checkTest:[testGroup "execution" (snd <$> intTests)])
       else
-        testGroup (show path) [testCase "trailing test lines" $ assertFailure $ "Trailing test lines: " ++ show trailingTestLines]
+        ([],) $ testGroup (show path) [testCase "trailing test lines" $ assertFailure $ "Trailing test lines: " ++ show trailingTestLines]
    where
     parseTest = testCase "parsing" $ do
       case parseFile path cts of

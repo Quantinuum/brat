@@ -152,7 +152,6 @@ test-suite tests
   hs-source-dirs:      test
   main-is:             Main.hs
   other-modules:       Test.Abstractor,
-                       Test.Config,
                        Test.Checking,
                        Test.Elaboration,
                        Test.Examples,
@@ -166,7 +165,7 @@ test-suite tests
                        Test.Syntax.Let,
                        Test.TypeArith,
                        Test.Util,
-                       Test.ValidatorVersion
+                       Test.Validation
 
   build-depends:       base <5,
                        brat,
@@ -186,5 +185,4 @@ test-suite tests
                        bytestring,
                        directory,
                        process,
-                       ansi-terminal,
-                       tagged
+                       ansi-terminal

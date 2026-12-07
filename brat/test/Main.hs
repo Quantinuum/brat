@@ -1,11 +1,7 @@
-import Data.Proxy (Proxy(..))
-import Test.Tasty (includingOptions, testGroup)
-import Test.Tasty.Ingredients.ConsoleReporter (consoleTestReporterWithHook)
-import Test.Tasty.Options (OptionDescription(Option))
-import Test.Tasty.Runners (defaultMainWithIngredients, listingTests)
+import Test.Tasty (testGroup)
+import Test.Tasty.Silver.Interactive (defaultMain)
 
 import Test.Abstractor
-import Test.Config (ValidationConfig)
 import Test.Examples
 import Test.Graph
 import Test.Elaboration
@@ -17,6 +13,7 @@ import Test.Search
 import Test.Substitution
 import Test.Syntax.Let
 import Test.TypeArith
+import Test.Validation
 
 import Brat.Checker.Monad
 import Brat.Checker.Types (IsSkolem(..))
@@ -63,7 +60,8 @@ coroT2 = do
 
 main = do
   failureTests  <- getFailureTests
-  examplesTests <- getExamplesTests
+  (outFiles, examplesTests) <- getExamplesTestsAndOutputFiles
+  validationTests <- mkValidationTests outFiles
   graphTests <- getGraphTests
   spliceTests <- getSpliceTests
   let coroTests = testGroup "coroutine"
@@ -72,21 +70,18 @@ main = do
        ]
   -- The default `consoleTestReporter` adds a hook giving a pattern to run with
   -- `-p` to rerun skipped tests, which adds more noise
-  defaultMainWithIngredients [includingOptions [Option (Proxy :: Proxy ValidationConfig)]
-                             ,listingTests
-                             ,consoleTestReporterWithHook (\_ r -> pure r)
-                             ] $
-    testGroup "All" [graphTests
-                    ,failureTests
-                    ,examplesTests
-                    ,letTests
-                    ,libDirTests
-                    ,nameTests
-                    ,searchTests
-                    ,elaborationTests
-                    ,substitutionTests
-                    ,abstractorTests
-                    ,typeArithTests
-                    ,coroTests
-                    ,spliceTests
-                    ]
+  defaultMain $ testGroup "All" [graphTests
+                                ,failureTests
+                                ,examplesTests
+                                ,letTests
+                                ,libDirTests
+                                ,nameTests
+                                ,searchTests
+                                ,elaborationTests
+                                ,substitutionTests
+                                ,abstractorTests
+                                ,typeArithTests
+                                ,coroTests
+                                ,spliceTests
+                                ,validationTests
+                                ]
