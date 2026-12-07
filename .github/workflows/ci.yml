@@ -63,26 +63,17 @@ jobs:
     - name: Build stack tests
       run: stack test --no-run-tests --no-run-benchmarks --ghc-options "-O0"
 
-    # Install hugr_validator before running tests
-    - name: Check for hugr_validator
-      id: cached_validator
-      run: |
-        if [ -f ~/.cargo/bin/hugr_validator ]; then
-            echo "out=true" >> $GITHUB_OUTPUT
-        else
-            echo "We need to build hugr_validator"
-            echo "out=false" >> $GITHUB_OUTPUT
-        fi
-
+    # Install hugr cli before running tests
     - name: Install rust
-      if: ${{ steps.cached_validator.outputs.out != 'true' }}
       uses: dtolnay/rust-toolchain@stable
-    - name: Run hugr_extension tests
-      run: cd ../hugr_extension && cargo test
-    - name: Install hugr_validator
-      if: ${{ steps.cached_validator.outputs.out != 'true' }}
-      run: cargo install --path ../hugr_validator
-
+    - name: Install hugr_cli
+      run: |
+        cargo install --git https://github.com/Quantinuum/hugr --branch "doug/fix-hugr-lists"
+    - name: Download tket2
+      run: |
+        git clone --depth=1 https://github.com/Quantinuum/tket2
     # Run tests
     - name: Run stack tests
+      env:
+        TKET2_EXT_DIR: tket2/tket/tket-exts/src/tket_exts/data
       run: stack test --ta --hide-successes
