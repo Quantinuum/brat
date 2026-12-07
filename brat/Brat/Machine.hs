@@ -31,21 +31,23 @@ import qualified Data.Set as S
 import Bwd
 import Util (mapLup, zipSameLength)
 
-import Debug.Trace
-
 type GraphInfo = (Graph, Store, Namespace, CaptureSets)
 
 interpretGraph :: (Namespace, VMod) -> String -> Either T.Text (HG.HugrGraph HG.NodeId)
 interpretGraph (root, (declEnv, _, st, outerGraph, capSets)) runFunc = do
     let venv = M.map fst declEnv
     --print (show outerGraph)
-    let outPorts = [op | (NamedPort op _, _ty) <- venv M.! plain runFunc]
+    let outPorts = [op | (NamedPort op _, _ty) <- getFunc venv runFunc]
     let outTask = evalPorts (outerGraph, st, root, capSets) (B0 :< BratValues M.empty) B0 outPorts
     -- we hope outTask is a Finished. Or a Suspend.
     case outTask of
       Finished [KernelV hugr] -> Right hugr
       Finished vals -> Left $ T.pack $ "Finished with: " ++ showSpaced vals
       _ -> Left $ T.pack $ show outTask
+ where
+  getFunc venv runFunc = case M.lookup (plain runFunc) venv of
+    Nothing -> error $ "Couldn't find " ++ show runFunc
+    Just x -> x
 
 showSpaced :: [Value] -> String
 showSpaced = intercalate ", " . fmap show
@@ -203,7 +205,7 @@ evalNode gi@(g@(nodes, _), st, root, cs) fz n ins = case mapLup "evalNode" nodes
   (BratNode (Selector stor) [(_,VCon tycon _)] _)
    | [in_] <- ins
    , Just vs <- testCtor tycon stor in_
-   = run gi fz (Finished vs)
+   -> run gi fz (Finished vs)
   (BratNode Replicate _ _) -> case ins of
     [IntV n, elem] -> run gi fz (Finished [VecV (replicate n elem)])
   (BratNode MapFun _ _) -> case ins of
@@ -219,7 +221,6 @@ evalNode gi@(g@(nodes, _), st, root, cs) fz n ins = case mapLup "evalNode" nodes
    -- perhaps varying between levels), this should be guaranteed by the checker.
    -- (TODO: consider encoding the expected levels/arities in the MapFun?)
   dig :: Int -> [Value] -> Either (HG.HugrGraph HG.NodeId) Value
-  dig n vals | trace ("dig " ++ show n ++ "\n" ++ unlines (("  " ++).show <$> vals) ++ "----------------------------------------") False = undefined
   dig n vals
    | Just vecs <- traverse getVecs vals = case traverse id vecs of
      Right vs -> Right (VecV vs)
