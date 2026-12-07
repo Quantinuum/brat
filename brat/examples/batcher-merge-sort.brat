@@ -21,8 +21,8 @@ merge(0, [x], [y]) = cas(x, y) |> (x, y => [x, y])
 -- merge(0, [x], [y])
 --  = cas(x, y) |>
 --    [\/] -- Need to merge fan{in,out}!
-merge(succ(n), xs0 =%= xs1, ys0 =%= ys1)
- = fixOffBy1(succ(n), merge(n, xs0, ys0) =%= merge(n, xs1, ys1))
+merge(_, xs0 =%= xs1, ys0 =%= ys1)
+ = fixOffBy1(!, merge(!, xs0, ys0) =%= merge(!, xs1, ys1))
 
 -- It would be nice to write:
 -- = merge(n, xs0, ys0) =%= merge(n, xs1, ys1) |>

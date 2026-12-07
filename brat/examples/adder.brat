@@ -42,15 +42,15 @@ adderSnoc(succ(n), xs -, x, ys -, y, b) =
 --!exec 3, [false, true, true], [false, true, false], true --> false, [true, true, false]
 --!exec 3, [true, true, true], [true, true, true], false --> true, [true, true, false]
 adderDivConquer(n :: #, Vec(Bool, n), Vec(Bool, n), carryIn :: Bool) -> carryOut :: Bool, Vec(Bool, n)
-adderDivConquer(0, [], [], b) = b, []
-adderDivConquer(doub(succ(n)), xsh =,= xsl, ysh =,= ysl, b) =
-  let c, zsl = adderDivConquer(succ(n), xsl, ysl, b) in
-   let d, zsh = adderDivConquer(succ(n), xsh, ysh, c) in
+adderDivConquer(_, [], [], b) = b, []
+adderDivConquer(_, xsh =,= xsl, ysh =,= ysl, b) =
+  let c, zsl = adderDivConquer(!, xsl, ysl, b) in
+   let d, zsh = adderDivConquer(!, xsh, ysh, c) in
     d, zsh =,= zsl
-adderDivConquer(succ(doub(n)), xsh =, xmid ,= xsl, ysh =, ymid ,= ysl, b) =
-  let c, zsl = adderDivConquer(n, xsl, ysl, b) in
+adderDivConquer(succ(_), xsh =, xmid ,= xsl, ysh =, ymid ,= ysl, b) =
+  let c, zsl = adderDivConquer(!, xsl, ysl, b) in
    let d, zmid = fullAdder(xmid, ymid, c) in
-    let e, zsh = adderDivConquer(n, xsh, ysh, d) in
+    let e, zsh = adderDivConquer(!, xsh, ysh, d) in
      e, zsh =, zmid ,= zsl
 
 if(X :: *, Bool, X, X) -> X
