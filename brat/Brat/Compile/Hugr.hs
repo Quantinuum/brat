@@ -185,7 +185,7 @@ compileType (VApp (VPar e) B0) = do
       Just (EndType Kerny ty, _) -> compileType ty
       Just (EndType Braty (Right ty), _) -> compileType ty
       Just (EndType Braty (Left Nat), _) -> pure HTUSize
-      Just (EndType Braty (Left (TypeFor Kernel [])), _) -> pure HTAny
+      Just (EndType Braty (Left (TypeFor Kernel [])), _) -> pure HTUnit
     Just v -> compileType v
     --Just (EndType Braty (Left _), _) -> pure (htTuple [])
 -- VFun is already evaluated here, so we don't need to call `compileSig`

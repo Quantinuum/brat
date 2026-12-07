@@ -143,6 +143,7 @@ convertType (HTOpaque ext typ args _bound)
  = M.Apply (ext ++ "." ++ typ) [convertTypeArg arg | arg <- args]
 --convertType (HTFunc polyFuncType) = _
 convertType HTAny = M.Var "?"
+convertType (HTFunc (PolyFuncType [] sig)) = convertSig sig
 convertType x = error $ "convertType " ++ show x
 
 convertTypeArg :: TypeArg -> M.Term
@@ -173,7 +174,10 @@ hugrToModel :: String -> HugrGraph NodeId -> Model M.Package
 hugrToModel fnName hg@(HugrGraph { ..  }) =
   case getOp hg root of
     OpDFG (DFG sig meta) -> M.H <$> dfgToFunc fnName hg (root, sig, meta)
-    _ -> error "TODO: Non-DFG root op"
+    OpDefn (FuncDefn name (PolyFuncType [] sig) meta) -> M.H <$>
+      dfgToFunc name hg (root, sig, meta)
+    op -> error $ "TODO: Non-DFG root op: " ++ show op
+
 
 dfgToFunc :: String -> HugrGraph NodeId -> (NodeId, H.FunctionType, [(String, String)]) -> Model M.Node
 dfgToFunc fnName hg (nodeId, sig, meta) = do

@@ -35,8 +35,8 @@ testSplice :: Bool -> Bool -> TestTree
 testSplice inline prepend = testCaseInfo name $ do
   let (holeId,(h, ns)) = host
   let outPrefix = outputDir </> name
-  BS.writeFile (outPrefix ++ "_host.hugr") (BS.pack $ toModelEnvelope N.root "Host" h)
-  BS.writeFile (outPrefix ++ "_insertee.hugr") (BS.pack $ toModelEnvelope N.root "Insertee" dfgHugr)
+  BS.writeFile (outPrefix ++ "_host.hugr") (BS.pack $ toModelEnvelope N.root "" h)
+  BS.writeFile (outPrefix ++ "_insertee.hugr") (BS.pack $ toModelEnvelope N.root "" dfgHugr)
   let spliced = if prepend
                 then execState (H.splicePrepend holeId dfgHugr) h
                 else fst $ execState (H.spliceNew holeId dfgHugr) (h, ns)
@@ -45,7 +45,7 @@ testSplice inline prepend = testCaseInfo name $ do
         then execState (H.inlineDFG holeId) spliced
         else spliced
   let outFile = outPrefix ++ "_result.json"
-  BS.writeFile outFile $ BS.pack $ toModelEnvelope N.root "Spliced" resHugr
+  BS.writeFile outFile $ BS.pack $ toModelEnvelope N.root "main" resHugr
   assertBool "Should be no holes now" $ isNothing $ find (isJust . isHole) $ snd <$> (M.assocs nodes)
   -- if inline, we should assert there's no DFG either
   pure $ "Written to " ++ outFile ++ " pending validation"
