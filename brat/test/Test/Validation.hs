@@ -54,7 +54,7 @@ mkTests :: [FilePath] -> IO [TestTree]
 mkTests files = do
   fn <- validationTestFn
   let namedVTests = (id &&& fn) <$> files
-  pure ((\(name,test) -> singleTest name test) <$> namedVTests)
+  pure (uncurry singleTest <$> namedVTests)
 
 mkValidationTests :: [FilePath] -> IO TestTree
 mkValidationTests fs = do

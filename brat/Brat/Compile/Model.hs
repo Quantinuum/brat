@@ -120,7 +120,7 @@ convertMeta :: [(String, String)] -> [M.Term]
 convertMeta [] = []
 convertMeta ((key,val):xs) = M.Apply "compat.meta_json"
                               [M.Literal (M.LitStr (escape key))
-                              ,M.Literal (M.LitStr ('"':(escape val) ++ "\""))
+                              ,M.Literal (M.LitStr ('"':escape val ++ "\""))
                               ]
                              : convertMeta xs
  where

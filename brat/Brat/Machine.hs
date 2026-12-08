@@ -231,10 +231,12 @@ evalNode gi@(g@(nodes, _), st, root, cs) fz n ins = case mapLup "evalNode" nodes
    where
     homogenous :: [Either a b] -> Maybe (Either [a] [b])
     homogenous [] = Just (Right [])
-    homogenous (x:xs) = ((x,) <$> homogenous xs) >>= \case
-      (Right x, Right xs) -> Just $ Right (x:xs)
-      (Left x,  Left xs) -> Just $ Left (x:xs)
-      (_, _) -> Nothing
+    homogenous (x:xs) = do
+      xs <- homogenous xs
+      case (x,xs) of
+       (Right x, Right xs) -> Just $ Right (x:xs)
+       (Left x,  Left xs) -> Just $ Left (x:xs)
+       (_, _) -> Nothing
 
     getVecs :: Value -> Maybe (Either (HG.HugrGraph HG.NodeId) Value)
     getVecs (VecV x) = Just (dig n x)

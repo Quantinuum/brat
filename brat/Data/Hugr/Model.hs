@@ -214,7 +214,7 @@ instance Serialise Term where
 
 data SeqPart
  = Item Term
- | Splice(Term)
+ | Splice Term
 
 instance Serialise SeqPart where
    serialise (Item tm) = serialise tm

@@ -46,7 +46,7 @@ testSplice inline prepend = testCaseInfo name $ do
         else spliced
   let outFile = outPrefix ++ "_result.json"
   BS.writeFile outFile $ BS.pack $ toModelEnvelope N.root "main" resHugr
-  assertBool "Should be no holes now" $ isNothing $ find (isJust . isHole) $ snd <$> (M.assocs nodes)
+  assertBool "Should be no holes now" $ isNothing $ find (isJust . isHole) $ snd <$> M.assocs nodes
   -- if inline, we should assert there's no DFG either
   pure $ "Written to " ++ outFile ++ " pending validation"
  where

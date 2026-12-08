@@ -228,7 +228,7 @@ splice hole add non_root_k = modify $ \host -> case M.lookup hole (nodes host) >
          -> UnifySpliceTypeResult b
          -> UnifySpliceTypeResult c
     glom f (NoProblems a) b = f a <$> b
-    glom f a (NoProblems b) = (\a -> f a b) <$> a
+    glom f a (NoProblems b) = f <$> a <*> pure b
     glom f (SpliceTypeInferred a)  (SpliceTypeInferred b) = SpliceTypeInferred (f a b)
     glom f (HostTypeInferred a)  (HostTypeInferred b) = HostTypeInferred (f a b)
     glom _ _ _ = NoGo
