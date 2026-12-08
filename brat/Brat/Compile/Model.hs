@@ -97,6 +97,7 @@ freshInputLinks nodeId mLinks = do
   for_ (zip [0..] links) $ \(ix, link) -> setInpVar nodeId [(ix, link)]
   pure links
 
+-- Makes an output link for every a in xs
 freshOutputLinks :: NodeId -> [a] -> Model [M.LinkName]
 freshOutputLinks nodeId xs = do
   links <- for xs (\_ -> ('%':) . show <$> freshName)
@@ -414,6 +415,61 @@ convertNode hg nodeId = case getOp hg nodeId of
          , nodeMetas = []
          , nodeSignature = Just sig
          }))
+
+  -- Destructive measurement (no money returned) - probably controversial
+  (OpCustom (CustomOp "builtin" "M" _ _ _)) -> do
+    let sig = convertSig (FunctionType [HTQubit] [HTBool] ["tket.quantum"])
+    inWires <- nodeInputs hg nodeId
+    outWires <- nodeOutputs hg nodeId
+    -- Create a DFG region that runs the MeasureFree op, and makes a unit
+    -- then emit them both
+    dfgIns <- freshInputLinks nodeId [Nothing]
+    bitOut <- head <$> freshOutputLinks nodeId [Nothing]
+    tketBoolOut <- ('%':).show <$> freshName
+
+    let measureFreeOp = (M.Node
+         { op = M.Custom (M.Apply "tket.quantum.MeasureFree" [])
+         , inputs = dfgIns
+         , outputs = [tketBoolOut]
+         , regions = []
+         , nodeMetas = []
+         , nodeSignature = Just (M.Apply "core.fn"
+                                 [M.List [M.Item (M.Var "prelude.qubit")]
+                                 ,M.List [M.Item (M.Var "tket.measurement.Measurement")]
+                                 ])
+         })
+
+        readOp = (M.Node
+         { op = M.Custom (M.Apply "tket.measurement.Read" [])
+         , inputs = [tketBoolOut]
+         , outputs = [bitOut]
+         , regions = []
+         , nodeMetas = []
+         , nodeSignature = Just (M.Apply "core.fn"
+                                 [M.List [M.Item (M.Var "tket.measurement.Measurement")]
+                                 ,M.List [M.Item (convertType HTBool)]
+                                 ])
+         })
+
+
+        dfgRegion = M.Region
+         { kind = M.DFG
+         , sources = dfgIns
+         , targets = [bitOut]
+         , children = [measureFreeOp, readOp]
+         , regionMetas = []
+         , regionSignature = Just sig
+         }
+
+    pure (Just (M.Node
+         { op = M.Dfg
+         , inputs = inWires
+         , outputs = outWires
+         , regions = [dfgRegion]
+         , nodeMetas = []
+         , nodeSignature = Just sig
+         }))
+
   (OpCustom (CustomOp "builtin" "Vec::cons" _sig args _)) -> case args of
     [ty] -> do
       nodeInputs hg nodeId >>= \case
