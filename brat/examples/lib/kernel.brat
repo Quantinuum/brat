@@ -14,9 +14,7 @@ ext "tket.quantum.CH" CH :: { Qubit, Qubit -o Qubit, Qubit }
 ext "builtin.Rx" Rx(Float) -> { Qubit -o Qubit }
 ext "builtin.Ry" Ry(Float) -> { Qubit -o Qubit }
 ext "builtin.Rz" Rz(Float) -> { Qubit -o Qubit }
-ext "builtin.CRx" CRx(Float) -> { Qubit, Qubit -o Qubit, Qubit }
-ext "builtin.CRy" CRy(Float) -> { Qubit, Qubit -o Qubit, Qubit }
-ext "builtin.CRz" CRz(Float) -> { Qubit, Qubit -o Qubit, Qubit }
+ext "builtin.CRz" CRx(Float) -> { Qubit, Qubit -o Qubit, Qubit }
 
 ext "builtin.M" M :: { Qubit -o Bit }
 ext "builtin.measure" measure :: { Qubit -o q::Money, b::Bit }

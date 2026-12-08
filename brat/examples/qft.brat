@@ -2,6 +2,13 @@ open import lib.kernel
 
 ext "arith.i2f" to_float(Nat) -> Float
 
+CRz(Float) -> { Qubit, Qubit -o Qubit, Qubit }
+CRz(th) = {
+ |, H;
+ CRx(th);
+ |, H
+}
+
 pi :: Float
 pi = 3.1415926535897
 
