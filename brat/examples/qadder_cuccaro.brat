@@ -1,0 +1,175 @@
+-- Cuccaro et al's quantum ripple carry adder, from https://arxiv.org/abs/quant-ph/0410184
+open import lib.kernel
+
+ext "tket.quantum.Tdg" Tdg :: { Qubit -o Qubit }
+
+------------------------------------ HELPERS ----------------------------------
+discard(Qubit) -o Money
+discard(q) = let m, _ = measure(q) in m
+
+qid(X :: $) -> { X -o X }
+qid(_) = { x => x }
+
+toffoli(c1 :: Qubit, c2 :: Qubit, tgt :: Qubit) -o (c1 :: Qubit), (c2 :: Qubit), (tgt :: Qubit)
+toffoli = {
+  |, |, H;
+  |, CX;
+  -- N.B. How do we dagger things ahhh, postulate that we have it in codegen for now
+  |, |, Tdg;
+  |, swap;
+  CX, |;
+  |, swap;
+  |, |,  T;
+  |, CX;
+  |, |, Tdg;
+  |, swap;
+  CX, |;
+  |, swap;
+  |, T, T;
+  CX, H;
+  T, Tdg, |;
+  CX, |
+}
+
+XC(tgt :: Qubit, ctrl :: Qubit) -o Qubit, Qubit
+XC = swap; CX; swap
+--------------------------------------------------------------------------------
+
+maj(c :: Qubit, b :: Qubit, a :: Qubit) -o (c :: Qubit), (b :: Qubit), (a :: Qubit)
+maj = {
+  |, XC;
+  swap, |;
+  |, XC;
+  swap, |;
+  toffoli
+}
+
+-- 2 CNOT version from the paper
+uma(Qubit, Qubit, Qubit) -o Qubit, Qubit, Qubit
+uma = {
+  toffoli;
+  swap, |;
+  |, XC;
+  swap, |;
+  CX, |
+}
+
+majs(n :: #) -> { c_inp :: Qubit, B :: Vec(Qubit, n), A :: Vec(Qubit, n)
+               -o U :: Vec(Qubit, n), M :: Vec(Qubit, n), c_out :: Qubit }
+majs(0) = { q, [], [] => [], [], q }
+majs(succ(l)) = {
+  |, uncons(!), uncons(!);
+  |, |,    %   ,|;
+  (  maj  ), |, |;
+  |, |, (  majs );
+  |,  %,     |, |;
+  recons(!),recons(!),|
+}
+
+umas(n :: #) -> { Vec(Qubit, n), Vec(Qubit, n), carry :: Qubit
+               -o Qubit, Vec(Qubit, n), Vec(Qubit, n) }
+umas(0) = { [], [], q => q, [], [] }
+umas(succ(_)) = {
+  uncons(!), uncons(!), |;
+  |,    %,    |,  |;
+  |, |  ,(  umas  );
+  (   uma   ), |, |;
+  |, |,   ( % ),  |;
+  |, recons(!), recons(!)
+}
+
+-- The same as adder2, but diagrammatic instead of using lets
+adder(n :: #) -> { anc :: Money, A :: Vec(Qubit, n), B :: Vec(Qubit, n), carry :: Qubit
+                -o anc :: Money, A :: Vec(Qubit, n), S :: Vec(Qubit, n), carry :: Qubit }
+adder(_) = {
+  fresh, %,   |;
+  (  majs(!)  ), |;
+  |, |,  ( CX );
+  (   umas(!) ), |;
+  discard, %, |
+}
+
+unzip(n :: #) -> { Vec([Money, Bit], n) -o money :: Vec(Money, n), Vec(Bit, n) }
+unzip(0) = { [] => [], [] }
+unzip(succ(_)) = { [m, b] ,- mbs => let ms, bs = unzip(!)(mbs) in m ,- ms, b ,- bs }
+
+zip1 :: { Money, Bit -o [Money, Bit] }
+zip1 = { m , b => [m,b] }
+
+resnoc(n :: #) -> { Vec(Bit, n), Bit -o Vec(Bit, n + 1) }
+resnoc(_) = { xs, x => xs -, x }
+
+meas(Qubit) -o (money :: Money), (bit :: Bit)
+meas(q) = measure(q)
+
+-- go(Money, Vec(Money, 3), Vec(Money, 3), Money) -o Money, Vec(Money, 3), Vec(Money, 3), Money, Vec(Bit, 4)
+-- go = {
+--    |, 3 of {fresh}, 3 of {fresh}, fresh;
+--    adder(!);
+--    |, 3 of discard, 3 of measure, measure;
+--    |, |, 3 of zip1, |, |;
+--    |, |, unzip(!), |, |;
+--    |, |, |, %, |;
+--    |, |, |, |, resnoc(!)
+-- }
+
+fresh3(Vec(Money, 3)) -o Vec(Qubit, 3)
+fresh3([q0,q1,q2]) = [fresh(q0), fresh(q1), fresh(q2)]
+
+discardN(n :: #) -> { Vec(Qubit, n) -o Vec(Money, n) }
+discardN(0) = { [] => [] }
+discardN(succ(_)) = { q ,- qs => let m, _ = measure(q) in m ,- discardN(!)(qs) }
+
+measureN(n :: #) -> { Vec(Qubit, n) -o Vec([Money, Bit], n) }
+measureN(0) = { [] => [] }
+measureN(succ(_)) = { x ,- xs => let m, b = measure(x) in [m,b] ,- measureN(!)(xs) }
+
+vecQ1(Qubit) -o Vec(Qubit, 1)
+vecQ1(q) = [q]
+
+cevQ1(Vec(Qubit, 1)) -o Qubit
+cevQ1([q]) = q
+
+foo(Vec(Qubit, 1)) -o Qubit
+foo = [/\]
+
+qtup(Qubit) -o [Money, Bit]
+qtup(q) = let m, b = measure(q) in [m, b]
+
+--!exec-hugr
+go1(Vec(Money, 4))
+ -o Vec(Money, 4), Bit, Bit
+go1([a,b,c,d]) =
+  a,b,c,d |>
+  |, fresh, fresh, fresh;
+  |, vecQ1, vecQ1, |;
+  adder(!);
+  |, cevQ1, cevQ1, |;
+  |, discard, measure, measure;
+  |, |, |, %, |;
+  (a,b,c,d => [a,b,c,d]), |, |
+
+-- go1(Vec(Money, 4))
+--  -o Vec(Money, 4), Bit, Bit
+-- go1 = {
+--   [/\];
+--   |, fresh, fresh, fresh;
+--   |, vecQ1, vecQ1, |;
+--   adder(!);
+--   |, [/\], [/\], |;
+--   |, discard, measure, measure;
+--   |, |, |, %, |;
+--   [\/], |, |
+-- }
+
+--!exec-hugr
+go3(Money, Vec(Money, 3), Vec(Money, 3), Money)
+ -o Money, Vec(Money, 3), Vec(Money, 3), Money, Vec(Bit, 4)
+go3 = {
+  |, fresh3, fresh3, fresh;
+  adder(!);
+  |, discardN(3), measureN(3), measure;
+  |, |, unzip(!), |, |;
+  |, |, |, %, |;
+  |, |, |, |, resnoc(!)
+}

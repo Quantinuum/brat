@@ -296,7 +296,7 @@ compileBox :: Container  -> (Name, Name) -> Compile BoxInfo
 compileBox (Ctr parent srcN tgtN) (src, tgt) = do
   -- Compile Source
   map <- gets (fst . bratGraph)
-  node <- pure $ map M.! src
+  let node = map M.! src
   trackM ("compileSource (" ++ show parent ++ ") " ++ show src ++ " " ++ show node)
   let (kind, src_outs) = case node of
         (BratNode Source [] outs) -> (Brat, outs)
@@ -610,8 +610,7 @@ makeConditional lbl parent discrim otherInputs cases = do
     let outTys = snd <$> outs
     setOp outId (OpOut (OutputNode outTys [("source", "makeCase")]))
     for_ (zip (fst <$> outs) (Port outId <$> [0..])) addEdge
-    setOp caseId (OpCase (Case (FunctionType tys outTys bratExts) (
-                             [("name",lbl ++ "/" ++ name)])))
+    setOp caseId (OpCase (Case (FunctionType tys outTys bratExts) [("name",lbl ++ "/" ++ name)]))
     pure (outTys, caseId)
 
   allRowsEqual :: [[HugrType]] -> Bool
@@ -734,7 +733,7 @@ constructorOp CCons CCons _ft@(FunctionType _ins [_out] _) = undefined
   in OpCustom (CustomOp "builtin" "Tuple::cons" sig [TAType <$> tupleContents] []
 -}
 -- OpMakeTuple (MakeTupleOp tupleContents)
-constructorOp CNil CNil (FunctionType _ _ _) = OpMakeTuple (MakeTupleOp [])
+constructorOp CNil CNil (FunctionType {}) = OpMakeTuple (MakeTupleOp [])
 
 undoPrimTest :: NodeId
              -> [TypedPort] -- The inputs we have to put back together

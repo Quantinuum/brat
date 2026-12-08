@@ -90,7 +90,7 @@ makeTestFunc nsmod func_name (Just arg_expr) = do
 
   let env :: RawEnv = ([], [], M.empty) -- Will mean test args cannot use aliases etc.
   arg_noun <- first (("In desugaring: " ++) . showError) (runDesugar env (desugar' raw_arg_noun))
-  let app :: WC (Term Syn Noun) = WC fc $ WC fc (Force (WC fc (Var (plain func_name)))) :$: (WC fc arg_noun)
+  let app :: WC (Term Syn Noun) = WC fc $ WC fc (Force (WC fc (Var (plain func_name)))) :$: WC fc arg_noun
       (ns, (oldDeclEnv, oldHoles, oldStore, oldGraph, oldCaps)) = nsmod
       test_func_name = findNameNotIn (M.keysSet oldDeclEnv) ("test_" ++ func_name)
       doCheck :: Checking (VDecl, Overs Brat UVerb) = do
@@ -146,7 +146,7 @@ funcTest nsmod path func_name testTy = case testTy of
         null (getHoles hugr) @? "holes in hugr"
         -- output the hugr for validation
         createDirectoryIfMissing False outputDir
-        BS.writeFile outFile $! (pack $ toModelEnvelope ns "SaveHugr" hugr)
+        BS.writeFile outFile $! pack (toModelEnvelope ns "SaveHugr" hugr)
         pure $ "Written hugr to " ++ outFile ++ " pending validation"
   XfailOutput args out -> (Nothing,) $ expectFail (snd (funcTest nsmod path func_name (Output args out)))
   Output args out -> (Nothing,) $ testCase func_name $ do
@@ -220,11 +220,11 @@ getExamplesTestsAndOutputFiles =  do
         -- " " and the expected result
         -- "-xfail " and the (un-)expected result
         -- "-hugr\n" (checks no splices, outputs hugr for validation)
-          r | Just args <- T.stripPrefix (T.pack "-hugr") r -> (SaveHugr args)
+          r | Just args <- T.stripPrefix (T.pack "-hugr") r -> SaveHugr args
             | Just args_out <- T.stripPrefix (T.pack "-xfail ") r ->
-                (uncurry XfailOutput $ split_args args_out)
+                uncurry XfailOutput (split_args args_out)
             | Just args_out <- T.stripPrefix (T.pack " ") r ->
-                (uncurry Output $ split_args args_out)
+                uncurry Output (split_args args_out)
             | otherwise -> error $ "Invalid exec test line: " ++ T.unpack testLine
     split_args :: T.Text -> (Maybe T.Text, T.Text)
     split_args txt = case T.splitOn (T.pack "-->") txt of
