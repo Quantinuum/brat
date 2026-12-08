@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Data.HugrGraph(NodeId,
-                      HugrGraph, -- do NOT export contents, keep abstract
+                      HugrGraph(..), -- TODO: do NOT export contents, keep abstract
                       new,
                       freshNode,
                       getRoot, getNodes,
@@ -8,24 +8,21 @@ module Data.HugrGraph(NodeId,
                       setOp, getParent, getOp,
                       addEdge, addOrderEdge,
                       splice, spliceNew, splicePrepend, inlineDFG,
-                      serialize, toJson
+                      getChildren, inEdges, outEdges,
+                      liftNS, addNode, addEdge',
+                      registerNoOutputs
                      ) where
 
 import Brat.Naming (Namespace, Name(..), fresh)
-import Bwd
 import Data.Hugr hiding (const)
 
-import qualified Data.ByteString.Lazy as BS
-import Data.Aeson (encode)
-
-import Control.Monad.State (State, execState, state, get, put, modify)
+import Control.Monad.State (State, execState, state, get, put, modify, runState)
+import Data.Bifunctor (first)
 import Data.Foldable (for_)
 import Data.Functor ((<&>))
-import Data.Bifunctor (first)
+import Data.List (nub)
 import Data.Maybe (fromMaybe)
 import qualified Data.Map as M
-
-track = const id
 
 newtype NodeId = NodeId Name deriving (Eq, Ord, Show)
 
@@ -40,8 +37,12 @@ data HugrGraph n = HugrGraph {
     parents :: M.Map n n, -- definitive list of (valid) nodes, excluding root
     first_children:: M.Map n [n],
     nodes :: M.Map n HugrOp,
-    edges_out :: M.Map n [(Int, PortId n)],
-    edges_in :: M.Map n [(PortId n, Int)]
+    edges_out :: M.Map n [(Int -- Source port from this node
+                          ,PortId n -- Target
+                          )],
+    edges_in :: M.Map n [(PortId n -- Source
+                         ,Int -- Target port into this node
+                         )] -- Map
 } deriving (Eq, Show) -- we probably want a better `show`
 
 freshNode :: NodeId -> String -> State (HugrGraph NodeId, Namespace) NodeId
@@ -81,6 +82,20 @@ new nam op = state $ \ns ->
       ,ns'
       )
 
+liftNS :: State (HugrGraph NodeId) a -> State (HugrGraph NodeId, Namespace) a
+liftNS st = do
+  (hg, ns) <- get
+  case runState st hg of
+    (a, hg) -> a <$ put (hg, ns)
+
+addNode :: NodeId -> String -> HugrOp -> State (HugrGraph NodeId, Namespace) NodeId
+addNode parent lbl op = do
+  nid <- freshNode parent lbl
+  liftNS (setOp nid op)
+  pure nid
+
+addEdge' e = liftNS (addEdge e)
+
 addEdge :: Ord n =>(PortId n, PortId n) -> State (HugrGraph n) ()
 addEdge (src@(Port s o), tgt@(Port t i)) = state $ \h@HugrGraph {..} ->
   ((), ) $ case (M.lookup s parents, M.lookup t parents) of
@@ -99,19 +114,30 @@ addEdge (src@(Port s o), tgt@(Port t i)) = state $ \h@HugrGraph {..} ->
   no_other_inedge ((n, j):xs) | i == j = error "multiple in-edges to same port"
                            | otherwise = (n, j) : no_other_inedge xs
 
+
+registerNoOutputs :: Ord n => n -> State (HugrGraph n) ()
+registerNoOutputs nid = modify $ \hugr -> hugr { edges_out = M.alter (\case
+                                                                       Nothing -> Just []
+                                                                       Just _ -> error "Bad call to registerNoOutputs"
+                                                                     ) nid (edges_out hugr)
+                                               }
+
 addOrderEdge :: Ord n => (n, n) -> State (HugrGraph n) ()
 addOrderEdge (src, tgt) = addEdge (Port src orderEdgeOffset, Port tgt orderEdgeOffset)
 
-edgeList :: HugrGraph n -> [(PortId n, PortId n)]
-edgeList (HugrGraph {edges_out}) = [(Port n off, tgt) | (n, vs) <- M.assocs edges_out
-                                                      , (off, tgt) <- vs
-                                   ]
+(!) :: Ord k => M.Map k v -> k -> v
+(!) = (M.!)
+
+bang :: Ord k => String -> M.Map k v -> k -> v
+bang lbl m k = case M.lookup k m of
+  Just v -> v
+  Nothing -> error lbl
 
 getParent :: Ord n => HugrGraph n -> n -> n
-getParent HugrGraph {parents} n = parents M.! n
+getParent HugrGraph {parents} n = bang "getParent" parents n
 
 getOp :: Ord n => HugrGraph n -> n -> HugrOp
-getOp HugrGraph {nodes} n = nodes M.! n
+getOp HugrGraph {nodes} n = bang "getOp" nodes n
 
 -- Replaces the specified node of the host Hugr (in the State monad), with a new Hugr
 -- (as a subtree), given a key-translation function for any non-root key of the new Hugr
@@ -120,22 +146,70 @@ getOp HugrGraph {nodes} n = nodes M.! n
 -- being replaced, although this is not enforced.
 splice :: forall m n. (Ord n, Ord m) => n -> HugrGraph m -> (m -> n) -> State (HugrGraph n) ()
 splice hole add non_root_k = modify $ \host -> case M.lookup hole (nodes host) >>= isHole of
-  Just (_, sig) -> case M.lookup (root add) (nodes add) of
+  Just (hostIdx, hostSig) -> case M.lookup (root add) (nodes add) of
     -- We could inline the DFG here, which could be done more efficiently (iterating through
     -- nodes of `add` but not the host), but for now we just splice in the DFG in place
     -- of the hole with its subtree beneath it.
-    Just (OpDFG (DFG sig' _)) | sig == sig' -> host {
-        parents = disj_union (parents host) (M.mapKeys k $ M.map k $ parents add),
-        -- union prefers left --> override host `nodes` for `hole` with new (DFG)
-        nodes = M.union (M.mapKeys k (nodes add)) (nodes host),
-        edges_in  = disj_union (edges_in host) new_edges_in,
-        edges_out = disj_union (edges_out host) new_edges_out,
-        first_children = disj_union (first_children host)
-                                    (M.mapKeys k $ M.map (k <$>) $ first_children add)
-      }
-    other -> error $ "Expected DFG with sig " ++ show sig ++ "\nBut found: " ++ show other
+    Just (OpDFG (DFG spliceSig spliceDFG)) ->
+      let parents' = disj_union (parents host) (M.mapKeys k $ M.map k $ parents add)
+          edges_in'  = disj_union (edges_in host) new_edges_in
+          edges_out' = disj_union (edges_out host) new_edges_out
+          first_children' = disj_union (first_children host)
+                                      (M.mapKeys k $ M.map (k <$>) $ first_children add)
+      in case unifySigs hostSig spliceSig of
+        NoProblems _ -> host
+          { parents = parents'
+            -- union prefers left --> override host `nodes` for `hole` with new (DFG)
+          , nodes = M.union (M.mapKeys k (nodes add)) (nodes host)
+          , edges_in  = edges_in'
+          , edges_out = edges_out'
+          , first_children = first_children'
+          }
+        SpliceTypeInferred sig -> host
+          { parents = parents'
+            -- union prefers left --> override host `nodes` for `hole` with new (DFG)
+          , nodes = M.union
+                    (M.mapKeys k
+                      (M.update (const (Just (OpDFG (DFG sig spliceDFG)))) (root add) (nodes add)))
+                    (nodes host)
+          , edges_in = edges_in'
+          , edges_out = edges_out'
+          , first_children = first_children'
+          }
+        HostTypeInferred sig -> host
+          { parents = parents'
+            -- union prefers left --> override host `nodes` for `hole` with new (DFG)
+          , nodes = M.union (M.mapKeys k (nodes add))
+                    (M.update (const (Just (OpCustom (holeOp hostIdx sig)))) hole (nodes host))
+          , edges_in  = edges_in'
+          , edges_out = edges_out'
+          , first_children = first_children'
+          }
+        _ -> let FunctionType ins outs _ = hostSig
+                 FunctionType otherIns otherOuts _ = spliceSig
+             in  error $ "Expected DFG with sig\n " ++ show ins ++ " -> " ++ show outs ++ "\nBut found:\n " ++ show otherIns ++ " -> " ++ show otherOuts
+    other -> let FunctionType ins outs _ = hostSig in
+                   error $ "Expected DFG with sig\n " ++ show ins ++ " -> " ++ show outs ++ "\nBut found: " ++ show other
   other -> error $ "Expected a hole, found " ++ show other
   where
+    unifySigs :: FunctionType -> FunctionType -> UnifySpliceTypeResult FunctionType
+    unifySigs (FunctionType ins outs exts) (FunctionType ins' outs' exts')
+      = glom (\i o -> FunctionType i o (nub (exts ++ exts')))
+             (unifyRo ins ins')
+             (unifyRo outs outs')
+
+    unifyRo :: [HugrType] -- host
+            -> [HugrType] -- thing to fill the hole
+            -> UnifySpliceTypeResult [HugrType]
+    unifyRo [] [] = NoProblems []
+    unifyRo (HTAny:_) (HTAny:_) = error "This shouldn't happen"
+    unifyRo (HTAny:ss) (t:ts) = glom (:) (HostTypeInferred t) (unifyRo ss ts)
+    unifyRo (s:ss) (HTAny:ts) = glom (:) (SpliceTypeInferred s) (unifyRo ss ts)
+    unifyRo (s:ss) (t:ts)
+     | s == t =  glom (:) (NoProblems s) (unifyRo ss ts)
+     | otherwise = NoGo
+    unifyRo _ _ = error "io lists diff lengths?"
+
     k :: m -> n
     k n = if n == root add then hole else non_root_k n
 
@@ -148,6 +222,24 @@ splice hole add non_root_k = modify $ \host -> case M.lookup hole (nodes host) >
                               | (src, out_edges) <- M.assocs (edges_out add)]
 
     disj_union = M.unionWith (\_ _ -> error "keys not disjoint")
+
+    glom :: (a -> b -> c)
+         -> UnifySpliceTypeResult a
+         -> UnifySpliceTypeResult b
+         -> UnifySpliceTypeResult c
+    glom f (NoProblems a) b = f a <$> b
+    glom f a (NoProblems b) = f <$> a <*> pure b
+    glom f (SpliceTypeInferred a)  (SpliceTypeInferred b) = SpliceTypeInferred (f a b)
+    glom f (HostTypeInferred a)  (HostTypeInferred b) = HostTypeInferred (f a b)
+    glom _ _ _ = NoGo
+
+data UnifySpliceTypeResult a
+ = NoGo
+ | SpliceTypeInferred a
+ | HostTypeInferred a
+ | NoProblems a
+ deriving Functor
+
 
 -- Replace the specified hole of the host Hugr (in the State monad), with a new Hugr,
 -- where both have NodeId keys, by prefixing the new Hugr's keys with the NodeId of
@@ -172,7 +264,7 @@ spliceNew hole add = modify $ \(host, ns) ->
    (ns_out, keyMap) = foldr newMapping (ns, M.empty) (M.keys (parents add))
    newMapping :: n -> (Namespace, M.Map n NodeId) -> (Namespace, M.Map n NodeId)
    newMapping n (ns, km) = let (nn, ns') = fresh (show n) ns in (ns', M.insert n (NodeId nn) km)
-   host_out = execState (splice hole add (keyMap M.!)) host
+   host_out = execState (splice hole add (keyMap !)) host
   in (host_out, ns_out)
 
 -- Inline a DFG node in the Hugr, i.e. make the children of the DFG become children
@@ -180,15 +272,15 @@ spliceNew hole add = modify $ \(host, ns) ->
 inlineDFG :: Ord n => n -> State (HugrGraph n) ()
 inlineDFG dfg = get >>= \h -> case M.lookup dfg (nodes h) of
   (Just (OpDFG _)) -> do
-    let newp = (parents h) M.! dfg
-    let [inp, out] = (first_children h) M.! dfg
+    let newp = (parents h) ! dfg
+    let [inp, out] = (first_children h) ! dfg
     -- rewire edges
     dfg_in_map <- takeInEdgeMap dfg
     input_out_map <- takeOutEdges inp
-    for_ input_out_map $ \(outp, dest) -> addEdge (dfg_in_map M.! outp, dest)
+    for_ input_out_map $ \(outp, dest) -> addEdge (dfg_in_map ! outp, dest)
     dfg_out_map <- takeOutEdges dfg
     output_in_map <- takeInEdgeMap out
-    for_ dfg_out_map $ \(outp, dest) -> addEdge (output_in_map M.! outp, dest)
+    for_ dfg_out_map $ \(outp, dest) -> addEdge (output_in_map ! outp, dest)
     -- remove dfg, inp, out; reparent children of dfg
     let to_remove = [dfg, inp, out]
     modify $ \h -> h {
@@ -240,62 +332,16 @@ takeOutEdges src = do
   removeFromInList ((_, inport):_) (_,inport') | inport == inport' = error "Wrong in-edge"
   removeFromInList (e:es) r = e:removeFromInList es r
 
-toJson :: HugrGraph NodeId -> BS.ByteString
-toJson = encode . serialize
+--------------------------------------------------------------------------------
+------------------------------------ Querying ----------------------------------
+--------------------------------------------------------------------------------
+getChildren :: Ord n => HugrGraph n -> n -> [n]
+getChildren hg node = case M.lookup node (first_children hg) of
+  Nothing -> M.keys $ M.filter (== node) (parents hg)
+  Just firstChildren -> firstChildren ++ M.keys (M.filterWithKey (\k v -> v == node && k `notElem` firstChildren) (parents hg))
 
-serialize :: forall n. (Ord n, Show n) => HugrGraph n -> Hugr Int
-serialize hugr = renameAndSort (execState (for_ orderEdges addOrderEdge) hugr)
- where
-  orderEdges :: [(n, n)]
-  orderEdges =
-    -- Nonlocal edges (from a node to another which is a *descendant* of a sibling of the source)
-    -- require an extra order edge from the source to the sibling that is ancestor of the target
-    let interEdges = [(n1, n2) | (Port n1 _, Port n2 _) <- edgeList hugr,
-            parentOf n1 /= parentOf n2,
-            requiresOrderEdge n1,
-            requiresOrderEdge n2] in
-    track ("interEdges: " ++ show interEdges) (walkUp <$> interEdges)
+inEdges :: (Ord n, Show n) => HugrGraph n -> n -> [(PortId n, Int)]
+inEdges hg n = bang ("inEdges: " ++ show n) (edges_in hg) n
 
-  requiresOrderEdge :: n -> Bool
-  requiresOrderEdge n = case getOp hugr n of
-    OpMod _ -> False
-    OpDefn _ -> False
-    OpConst _ -> False
-    _ -> True
-
-  parentOf = getParent hugr
-
-  -- Walk up the hierarchy from the tgt until we hit a node at the same level as src
-  walkUp :: (n, n) -> (n, n)
-  walkUp (src, tgt) | parentOf src == parentOf tgt = (src, tgt)
-  walkUp (_, tgt) | parentOf tgt == tgt = error "Tgt was not descendant of Src-parent"
-  walkUp (src, tgt) = walkUp (src, parentOf tgt)
-
--- this should be local to renameAndSort but local `type` is not allowed
-type StackAndIndices n = (Bwd (n, HugrOp) -- node is index, this is (parent, op)
-                         , M.Map n Int)
-
-renameAndSort :: forall n. Ord n => HugrGraph n -> Hugr Int
-renameAndSort hugr@(HugrGraph {root, first_children=fc, nodes, parents}) = Hugr (
-    first transNode <$> fst nodeStackAndIndices <>> [],
-    [(Port (transNode s) o, Port (transNode t) i) | (Port s o, Port t i) <- edgeList hugr]
-  ) where
-    first_children k = M.findWithDefault [] k fc
-    nodeStackAndIndices :: StackAndIndices n
-    nodeStackAndIndices = let just_root = (B0 :< (root, nodes M.! root), M.singleton root 0)
-                          in foldl' addNode just_root (first_children root ++ M.keys parents)
-
-    addNode :: StackAndIndices n -> n -> StackAndIndices n
-    addNode ins n = case M.lookup n (snd ins) of
-      (Just _) -> ins
-      Nothing -> let
-        parent = parents M.! n -- guaranteed as root is always in `ins`
-        with_parent@(stack, indices) = addNode ins parent -- add parent first, will recurse up
-       in case M.lookup n indices of
-            Just _ -> with_parent -- self added by recursive call; we must be in parent's first_children
-            Nothing -> let with_n = (stack :< (parent, nodes M.! n), M.insert n (M.size indices) indices)
-                       -- finally add first_children immediately after n
-                       in foldl addNode with_n (first_children n)
-
-    transNode :: n -> Int
-    transNode = (snd nodeStackAndIndices M.!)
+outEdges :: Ord n => HugrGraph n -> n -> [(Int, PortId n)]
+outEdges hg n = bang "outEdges" (edges_out hg) n

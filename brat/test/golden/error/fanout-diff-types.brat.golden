@@ -4,6 +4,6 @@ f = { [/\] }
 
   Type mismatch when checking [/\]
 Expected: (1 :: Bit)
-But got:  (head :: Qubit)
+But got:  (1 :: Qubit)
 
 

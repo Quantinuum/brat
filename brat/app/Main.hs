@@ -1,14 +1,11 @@
+import Brat.Compile.Model (toModelEnvelope)
 import Brat.Compiler
 import Brat.Machine (interpretGraph)
+import Brat.Naming (split, root)
 
-import qualified Data.ByteString.Lazy as BS (putStr)
-import Data.HugrGraph (toJson)
-
-import Data.Text.Lazy.IO (putStr)
+import qualified Data.Text.Lazy.IO as TIO (putStr)
 import Control.Monad (when)
 import Options.Applicative
-
-import Prelude hiding (putStr)
 
 data Options = Opt {
   ast     :: Bool,
@@ -47,8 +44,10 @@ main = do
   when (dot /= "") $ writeDot libDirs file dot
   if runFunc == "" then printDeclsHoles libDirs file
   else do
-    nsmod <- compileToGraph libDirs file
-    let result = interpretGraph nsmod runFunc
+    (ns,mod) <- compileToGraph root libDirs file
+    -- HACK: Add a 'v' to names for printing variables in the model representation
+    let (modelNS, newRoot) = split "v" ns
+    let result = interpretGraph (newRoot, mod) runFunc
     case result of
-      Right hugr -> BS.putStr (toJson hugr)
-      Left s -> putStr s
+      Right hugr -> putStr (toModelEnvelope modelNS runFunc hugr)
+      Left s -> TIO.putStr s

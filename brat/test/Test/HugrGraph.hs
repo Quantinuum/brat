@@ -1,15 +1,17 @@
 module Test.HugrGraph(getSpliceTests) where
 
+import Brat.Compile.Model (toModelEnvelope)
 import Brat.Naming as N
-import Data.HugrGraph as H
+import Data.HugrGraph (HugrGraph(..), NodeId)
+import qualified Data.HugrGraph as H
 import Data.Hugr
 
 import Control.Monad.State (State, execState, gets, runState, modify, state)
-import Data.Aeson (encode)
 import Data.Bifunctor (first)
-import Data.Maybe (isJust, isNothing)
+import qualified Data.ByteString.Char8 as BS
 import Data.List (find)
-import qualified Data.ByteString.Lazy as BS
+import qualified Data.Map as M
+import Data.Maybe (isJust, isNothing)
 import System.Directory (createDirectoryIfMissing)
 import System.FilePath
 import Test.Tasty
@@ -33,16 +35,18 @@ testSplice :: Bool -> Bool -> TestTree
 testSplice inline prepend = testCaseInfo name $ do
   let (holeId,(h, ns)) = host
   let outPrefix = outputDir </> name
-  BS.writeFile (outPrefix ++ "_host.json") (encode $ H.serialize h)
-  BS.writeFile (outPrefix ++ "_insertee.json") (encode $ H.serialize dfgHugr)
+  BS.writeFile (outPrefix ++ "_host.hugr") (BS.pack $ toModelEnvelope N.root "" h)
+  BS.writeFile (outPrefix ++ "_insertee.hugr") (BS.pack $ toModelEnvelope N.root "" dfgHugr)
   let spliced = if prepend
                 then execState (H.splicePrepend holeId dfgHugr) h
                 else fst $ execState (H.spliceNew holeId dfgHugr) (h, ns)
-  let resHugr@(Hugr (ns, _))  = H.serialize $ if inline
-        then execState (inlineDFG holeId) spliced else spliced
+  let resHugr@(HugrGraph { nodes = nodes, .. }) =
+        if inline
+        then execState (H.inlineDFG holeId) spliced
+        else spliced
   let outFile = outPrefix ++ "_result.json"
-  BS.writeFile outFile $ encode resHugr
-  assertBool "Should be no holes now" $ isNothing $ find (isJust . isHole) $ snd <$> ns
+  BS.writeFile outFile $ BS.pack $ toModelEnvelope N.root "main" resHugr
+  assertBool "Should be no holes now" $ isNothing $ find (isJust . isHole) $ snd <$> M.assocs nodes
   -- if inline, we should assert there's no DFG either
   pure $ "Written to " ++ outFile ++ " pending validation"
  where
@@ -52,7 +56,7 @@ testSplice inline prepend = testCaseInfo name $ do
     root <- gets (H.getRoot . fst)
     input <- addNode "inp" root (OpIn (InputNode tys []))
     output <- addNode "out" root (OpOut (OutputNode tys []))
-    jh $ setFirstChildren root [input, output]
+    jh $ H.setFirstChildren root [input, output]
     hole <- addNode "hole" root (OpCustom $ holeOp 0 tq_ty)
     jh $ H.addEdge (Port input 0, Port hole 0)
     jh $ H.addEdge (Port input 1, Port hole 1)
@@ -66,8 +70,8 @@ testSplice inline prepend = testCaseInfo name $ do
     root <- gets (H.getRoot . fst)
     input <- addNode "inp" root (OpIn (InputNode tys []))
     output <- addNode "out" root (OpOut (OutputNode tys []))
-    jh $ setFirstChildren root [input, output]
-    gate <- addNode "gate" root (OpCustom $ CustomOp "tket" "CX" tq_ty [])
+    jh $ H.setFirstChildren root [input, output]
+    gate <- addNode "gate" root (OpCustom $ CustomOp "tket" "CX" tq_ty [] [])
     jh $ H.addEdge (Port input 0, Port gate 0)
     jh $ H.addEdge (Port input 1, Port gate 1)
     jh $ H.addEdge (Port gate 0, Port output 0)

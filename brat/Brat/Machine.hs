@@ -2,7 +2,11 @@ module Brat.Machine (interpretGraph) where
 
 import Brat.Checker.Monad (CaptureSets)
 import Brat.Checker.Types (Store, initStore)
-import Brat.Compile.Hugr
+import Brat.Compile.Hugr (Container(..)
+                         ,addEdge, addNode
+                         ,compileKernel, hugr
+                         ,makeCS, makeIO, onHugr
+                         )
 import Brat.Constructors.Patterns
 import Brat.Load (VMod)
 import Brat.Naming (Name, Namespace, split)
@@ -25,7 +29,7 @@ import Data.List.NonEmpty (NonEmpty(..))
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Bwd
-import Util (zipSameLength)
+import Util (mapLup, zipSameLength)
 
 type GraphInfo = (Graph, Store, Namespace, CaptureSets)
 
@@ -33,13 +37,17 @@ interpretGraph :: (Namespace, VMod) -> String -> Either T.Text (HG.HugrGraph HG.
 interpretGraph (root, (declEnv, _, st, outerGraph, capSets)) runFunc = do
     let venv = M.map fst declEnv
     --print (show outerGraph)
-    let outPorts = [op | (NamedPort op _, _ty) <- venv M.! plain runFunc]
+    let outPorts = [op | (NamedPort op _, _ty) <- getFunc venv runFunc]
     let outTask = evalPorts (outerGraph, st, root, capSets) (B0 :< BratValues M.empty) B0 outPorts
     -- we hope outTask is a Finished. Or a Suspend.
     case outTask of
       Finished [KernelV hugr] -> Right hugr
       Finished vals -> Left $ T.pack $ "Finished with: " ++ showSpaced vals
       _ -> Left $ T.pack $ show outTask
+ where
+  getFunc venv runFunc = case M.lookup (plain runFunc) venv of
+    Nothing -> error $ "Couldn't find " ++ show runFunc
+    Just x -> x
 
 showSpaced :: [Value] -> String
 showSpaced = intercalate ", " . fmap show
@@ -172,10 +180,11 @@ runThunk gi fz (VectorisedThunks ths) inputs =
   isEmptyVecV :: Value -> Bool
   isEmptyVecV (VecV []) = True
   isEmptyVecV _ = False
+runThunk _ _ bth vs = error (unwords ["runThunkE",show bth,show vs])
 
 -- Evaluate a node given its inputs (graph edges, excluding e.g. func to Eval)
 evalNode :: GraphInfo -> Bwd Frame -> Name -> [Value] -> Task
-evalNode gi@(g@(nodes, _), st, root, cs) fz n ins = case nodes M.! n of
+evalNode gi@(g@(nodes, _), st, root, cs) fz n ins = case mapLup "evalNode" nodes n of
   --nw | trace ("EVALNODE " ++ show nw) False -> undefined
   (BratNode (Const st) _ _) -> run gi fz (Finished [evalSimpleTerm st])
   (BratNode (ArithNode op) _ _) -> run gi fz (Finished [evalArith op ins])
@@ -190,16 +199,20 @@ evalNode gi@(g@(nodes, _), st, root, cs) fz n ins = case nodes M.! n of
           capturedSrcs = S.fromList [src | (NamedPort src _name, _ty) <- concat (M.elems captureSet)]
       in run gi fz (Finished [ThunkV $ BratClosure (captureEnv fz capturedSrcs) src tgt])
   (BratNode (PatternMatch (c:|cs)) _ _) -> run gi (fz :< Alternatives (c:cs) ins) TryNextMatch
-  (BratNode (Constructor c) _ _) -> run gi fz (Finished [evalConstructor c ins])
+  (BratNode (Constructor c) _ [(_,ty)]) -> run gi fz (Finished [evalConstructor ty c ins])
   (BratNode (Dummy _) _ _) -> run gi fz (Finished [DummyV])
   (BratNode (Prim (ext, op)) [] [(_, VFun Braty cty)]) -> run gi fz (Finished [ThunkV (BratPrim ext op cty)])
-  (BratNode (Selector stor) _ _) -> case (stor, ins) of
-      (PrefixName [] "cons", [VecV (x:xs)]) -> run gi fz (Finished [x, VecV xs])
+  (BratNode (Selector stor) [(_,VCon tycon _)] _)
+   | [in_] <- ins
+   , Just vs <- testCtor tycon stor in_
+   -> run gi fz (Finished vs)
   (BratNode Replicate _ _) -> case ins of
     [IntV n, elem] -> run gi fz (Finished [VecV (replicate n elem)])
   (BratNode MapFun _ _) -> case ins of
     -- We have a vector (or vec of vecs, n-dimensions) of functions
-    [IntV len, VecV funs] -> run gi fz (Finished [dig len funs])
+    [IntV len, VecV funs] -> case dig len funs of
+      Left _hg -> undefined
+      Right thunk -> run gi fz (Finished [thunk])
   nw -> run gi fz (StuckOnNode n nw)
  where
    -- Assuming a tree of VecV's whose leaf values are ThunkV's,
@@ -207,18 +220,31 @@ evalNode gi@(g@(nodes, _), st, root, cs) fz n ins = case nodes M.! n of
    -- We assume the tree is of uniform height (and arity at each *level*,
    -- perhaps varying between levels), this should be guaranteed by the checker.
    -- (TODO: consider encoding the expected levels/arities in the MapFun?)
-  dig :: Int -> [Value] -> Value
+  dig :: Int -> [Value] -> Either (HG.HugrGraph HG.NodeId) Value
   dig n vals
-   | Just vecs <- mapM getVecs vals = VecV vecs
+   | Just vecs <- traverse getVecs vals = case traverse id vecs of
+     Right vs -> Right (VecV vs)
+     Left _ -> undefined
    | Just ths <- mapM getThunks vals
-   , n == length vals = ThunkV (VectorisedThunks ths)
+   , n == length vals = case homogenous ths of
+     Just (Right ths) -> Right . ThunkV . VectorisedThunks $ ths
    where
-    getVecs :: Value -> Maybe Value
+    homogenous :: [Either a b] -> Maybe (Either [a] [b])
+    homogenous [] = Just (Right [])
+    homogenous (x:xs) = do
+      xs <- homogenous xs
+      case (x,xs) of
+       (Right x, Right xs) -> Just $ Right (x:xs)
+       (Left x,  Left xs) -> Just $ Left (x:xs)
+       (_, _) -> Nothing
+
+    getVecs :: Value -> Maybe (Either (HG.HugrGraph HG.NodeId) Value)
     getVecs (VecV x) = Just (dig n x)
     getVecs _ = Nothing
 
-    getThunks :: Value -> Maybe BratThunk
-    getThunks (ThunkV th) = Just th
+    getThunks :: Value -> Maybe (Either (HG.HugrGraph HG.NodeId) BratThunk)
+    getThunks (ThunkV th) = Just (Right th)
+    getThunks (KernelV th) = Just (Left th)
     getThunks _ = Nothing
 
 
@@ -247,7 +273,7 @@ run gi (fz :< Alternatives ((TestMatchData _ ms, box):cs) ins) TryNextMatch =
     let MatchSequence matchInputs matchTests matchOutputs = ms
         testInputs = M.fromList (fromJust $ zipSameLength [src | (NamedPort src _,_ty) <- matchInputs] ins)
         outEnv = doAllTests testInputs matchTests
-    in case {- trace ("outEnv: " ++ show outEnv ++ "\nmatchOutputs: " ++ show matchOutputs) -} outEnv of
+    in case {-trace ("outEnv: " ++ show outEnv ++ "\nmatchOutputs: " ++ show matchOutputs)-} outEnv of
         Nothing -> run gi (fz :< Alternatives cs ins) TryNextMatch
         Just env ->
             let vals = [miniEval gi env src | (NamedPort src _, _) <- matchOutputs]
@@ -263,8 +289,8 @@ run gi fz t = run gi fz (Suspend [] t)
 
 runPrim :: Namespace -> (String, String) -> [Value] -> Maybe [Value]
 runPrim _ ("arith","i2f") [IntV v] = Just [FloatV (fromIntegral v)]
-runPrim ns ("tket", op) [FloatV th] | op `elem` ["Rx", "Ry", "Rz"] = Just [KernelV (makeParametrisedGateHugr ns op th 1)]
-runPrim ns ("tket", op) [FloatV th] | op `elem` ["CRx", "CRy", "CRz"] = Just [KernelV (makeParametrisedGateHugr ns op th 2)]
+runPrim ns ("builtin", op) [FloatV th] | op `elem` ["Rx", "Ry", "Rz"] = Just [KernelV (makeParametrisedGateHugr ns op th 1)]
+runPrim ns ("builtin", op) [FloatV th] | op `elem` ["CRx", "CRy", "CRz"] = Just [KernelV (makeParametrisedGateHugr ns op th 2)]
 runPrim _ _ _ = Nothing
 
 makeParametrisedGateHugr :: Namespace -> {- Op name: -} String -> {- angle arg: -} Double -> Int -> HG.HugrGraph HG.NodeId
@@ -278,13 +304,15 @@ makeParametrisedGateHugr ns op th nqubits =
      -- TODO: Make this a rotation (using hvRotation) when we use the actual TKET
      -- ops, we're just targeting dummy ops in the BRAT extension for the sake of
      -- getting things going until hugr is updated.
-     constTh <- addNode "k_th" (parent, OpConst (ConstOp (hvFloat th)))
-     th <- addNode "th" (parent, OpLoadConstant (LoadConstantOp hugrFloat))
+     constTh <- addNode "k_th" (parent, OpConst (ConstOp (HVFloat th)))
+     thFloat <- addNode "th" (parent, OpLoadConstant (LoadConstantOp hugrFloat))
+     thRot <- addNode "th" (parent, OpCustom float2RotOp)
      gate <- addNode "gate" (parent, addMetadata [("Our","Gate")] $ OpCustom gateOp)
-      -- Might be 1 or 2 inputs to the gate
+     -- Might be 1 or 2 inputs to the gate
      for_ [0..nqubits-1] (\offset -> addEdge (Port input offset, Port gate offset))
-     addEdge (Port constTh 0, Port th 0)
-     addEdge (Port th 0, Port gate nqubits)
+     addEdge (Port constTh 0, Port thFloat 0)
+     addEdge (Port thFloat 0, Port thRot 0)
+     addEdge (Port thRot 0, Port gate nqubits)
      -- Might be 1 or 2 wires to the output
      for_ [0..nqubits-1] (\offset -> addEdge (Port gate offset, Port output offset))
  where
@@ -294,18 +322,27 @@ makeParametrisedGateHugr ns op th nqubits =
   signature = FunctionType
    { input = io_qubits
    , output = io_qubits
-   , extensions = bratExts
+   , extensions = ["tket.quantum", "tket.rotation"]
+   }
+
+  float2RotOp = CustomOp
+   { extension = "tket.rotation"
+   , op_name = "from_halfturns_unchecked"
+   , signature_ = FunctionType [hugrFloat] [HTRotation] ["tket.rotation"]
+   , args = []
+   , metadata = []
    }
 
   gateOp = CustomOp
-   { extension = "BRAT" -- TODO: Make this "tket.quantum"
+   { extension = "tket.quantum"
    , op_name = op
    , signature_ = FunctionType
-                  { input = io_qubits ++ [hugrFloat] -- TODO: Make this hugrRotation
+                  { input = io_qubits ++ [HTRotation]
                   , output = io_qubits
-                  , extensions = bratExts
+                  , extensions = ["tket.quantum"]
                   }
    , args = []
+   , metadata = []
    }
 
   io_qubits = [HTQubit | _ <- [1..nqubits]]
@@ -314,43 +351,53 @@ miniEval :: GraphInfo -> EvalEnv -> OutPort -> Value
 miniEval _ env x | Just v <- M.lookup x env = v
 miniEval gi@((nodes, _), _, _, _) env (Ex node 0) =
   let inputs = miniEval gi env <$> getNodeInputs gi node
-  in  case nodes M.! node of
+  in  case mapLup "miniEval" nodes node of
         BratNode (ArithNode op) _ _ -> evalArith op inputs
         BratNode (Const x) _ _ -> evalSimpleTerm x
-        BratNode (Constructor c) _ _ -> evalConstructor c inputs
+        BratNode (Constructor c) _ [(_,ty)] -> evalConstructor ty c inputs
         BratNode Id _ _ | [v] <- inputs -> v
-        nw -> error $ "miniEval: " ++ show nw
+        nw -> error $ "miniEval: " ++ show nw ++ " " ++ show node
+miniEval gi@((nodes, _), _, _, _) env (Ex node _p) =
+  let _inputs = miniEval gi env <$> getNodeInputs gi node
+  in  case mapLup "miniEval" nodes node of
+        nw -> error $ "miniEval (non-0): " ++ show nw
+--        BratNode (ArithNode op) _ _ -> evalArith op inputs
+--        BratNode (Const x) _ _ -> evalSimpleTerm x
+--        BratNode (Constructor c) _ _ -> evalConstructor c inputs
+--        BratNode Id _ _ | [v] <- inputs -> v
 
-evalConstructor :: QualName -> [Value] -> Value
-evalConstructor CTrue [] = BoolV True
-evalConstructor CFalse [] = BoolV False
-evalConstructor CZero [] = IntV 0
-evalConstructor CSucc [IntV n] = IntV (n + 1)
-evalConstructor CSucc [th@(ThinConsV _ _)] = ThinConsV True th
-evalConstructor COmit [th] = ThinConsV False th
-evalConstructor CDoub [IntV n] = IntV (2 * n)
-evalConstructor CFull [IntV n] = IntV ((2 ^ n) - 1)
-evalConstructor CNil [] = VecV []
-evalConstructor CCons [hd, VecV tl] = VecV (hd:tl)
-evalConstructor CSnoc [VecV tl, hd] = VecV (tl ++ [hd])
-evalConstructor CConcatEqEven [VecV ls, VecV rs] = VecV (ls ++ rs)
-evalConstructor CRiffle [VecV evens, VecV odds] = VecV (riffle evens odds)
+evalConstructor :: Val Z -> QualName -> [Value] -> Value
+evalConstructor _ CTrue [] = BoolV True
+evalConstructor _ CFalse [] = BoolV False
+evalConstructor _ CZero [] = IntV 0
+evalConstructor _ CSucc [IntV n] = IntV (n + 1)
+evalConstructor _ CSucc [th@(ThinConsV _ _)] = ThinConsV True th
+evalConstructor _ COmit [th] = ThinConsV False th
+evalConstructor _ CDoub [IntV n] = IntV (2 * n)
+evalConstructor _ CFull [IntV n] = IntV ((2 ^ n) - 1)
+evalConstructor TUnit CNil [] = TupleV []
+evalConstructor _ CNil [] = VecV []
+evalConstructor _ CCons [hd, TupleV tl] = TupleV (hd:tl)
+evalConstructor _ CCons [hd, VecV tl] = VecV (hd:tl)
+evalConstructor _ CSnoc [VecV tl, hd] = VecV (tl ++ [hd])
+evalConstructor _ CConcatEqEven [VecV ls, VecV rs] = VecV (ls ++ rs)
+evalConstructor _ CRiffle [VecV evens, VecV odds] = VecV (riffle evens odds)
  where
   riffle [] [] = []
   riffle (e:es) (o:os) = e:o:riffle es os
-evalConstructor CQubit [] = DummyV
-evalConstructor CConcatEqOdd [VecV ls, mid, VecV rs] = VecV (ls ++ mid:rs)
-evalConstructor name _ = error $ "Internal error: Unhandled constructor " ++ show name
+evalConstructor _ CQubit [] = DummyV
+evalConstructor _ CConcatEqOdd [VecV ls, mid, VecV rs] = VecV (ls ++ mid:rs)
+evalConstructor _ name _ = error $ "Internal error: Unhandled constructor " ++ show name
 
 doAllTests :: EvalEnv -> [(Src, PrimTest (BinderType Brat))] -> Maybe EvalEnv
 doAllTests env [] = Just env
 doAllTests env ((NamedPort outport _, test):tests) =
   case test of
-    PrimLitTest term -> if testLiteral term (env M.! outport)
+    PrimLitTest term -> if testLiteral term (mapLup "PRimLitTest" env outport)
                         then doAllTests env tests
                         else Nothing
     PrimCtorTest ctor ty _ outSrcs -> do
-      outputs <- testCtor ty ctor (env M.! outport)
+      outputs <- testCtor ty ctor (mapLup "PrimCtorTest" env outport)
       doAllTests (env `M.union` M.fromList (zip (end . fst <$> outSrcs) outputs)) tests
 
 captureEnv :: Bwd Frame -> S.Set OutPort -> EvalEnv
@@ -397,6 +444,8 @@ testCtor CThin COmit (ThinConsV False th) = Just [th]
 testCtor CVec CNil (VecV []) = Just []
 testCtor CVec CCons (VecV (v:vs)) = Just [v, VecV vs]
 testCtor CVec CSnoc (VecV vs@(_:_)) = Just [VecV (init vs), last vs]
+testCtor CCons CCons (TupleV (x:xs)) = Just [x, TupleV xs]
+testCtor CNil CNil (TupleV []) = Just []
 testCtor CList CNil (VecV []) = Just []
 testCtor CList CCons (VecV (v:vs)) = Just [v, VecV vs]
 testCtor CVec CConcatEqEven (VecV vs) = do
@@ -430,12 +479,15 @@ data Value =
   | ThinConsV Bool Value
   | DummyV
   | StringV String
+  | TupleV [Value]
 
 data BratThunk =
     -- this might want to be [EvalEnv] or something like that
     BratClosure EvalEnv Name Name  -- Captured environment, src node, tgt node
   | BratPrim String String (CTy Brat Z)
   | VectorisedThunks [BratThunk] -- result of MapFun
+  | VectorisedKernel (HG.HugrGraph HG.NodeId, Int) -- result of MapFun
+ deriving Show
 
 instance Show Value where
   show (IntV x) = show x
@@ -443,10 +495,11 @@ instance Show Value where
   show (BoolV x) = if x then "true" else "false" -- match Brat syntax
   show (VecV xs) = "[" ++ showSpaced xs ++ "]"
   show (ThunkV (VectorisedThunks ths)) = "<vectorized thunk of " ++ show (length ths) ++ ">"
-  show (ThunkV _) = "<thunk>"
+  show (ThunkV _th) = "<thunk>"
   show (KernelV k) = "Kernel (" ++ show k ++ ")"
   show (ThinConsV b val) = (if b then "1" else "0") ++ "-" ++ show val
   show DummyV = "Dummy"
   show (StringV str) = show str
+  show (TupleV xs) = '[' : showSpaced xs ++ "]"
 
 type EvalEnv = M.Map OutPort Value

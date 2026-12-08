@@ -9,10 +9,14 @@
 
 module Brat.Compile.Hugr (compileKernel, makeIO, makeCS, CompilationState(..), addEdge, addNode, Container(..), onHugr) where
 
-import Brat.Constructors.Patterns (pattern CFalse, pattern CTrue)
+import Brat.Constructors.Patterns (pattern CFalse, pattern CTrue, pattern CBit,
+                                   pattern CNil, pattern CCons, pattern CSnoc,
+                                   pattern CConcatEqEven, pattern CConcatEqOdd,
+                                   pattern CRiffle, pattern CVec)
+
 import Brat.Checker.Monad (track, trackM, CheckingSig(..))
 import Brat.Checker.Helpers (binderToValue)
-import Brat.Checker.Types (Store(..))
+import Brat.Checker.Types (EndType(..), Store(..))
 import Brat.Eval (eval, evalCTy, kindType)
 import Brat.Graph hiding (lookupNode)
 import Brat.Naming
@@ -24,20 +28,22 @@ import Brat.Syntax.Value
 import Bwd
 import Control.Monad.Freer
 import Data.Hugr
-import Data.HugrGraph (HugrGraph(..), NodeId)
+import Data.Hugr.Extension.List (listOp)
+import qualified Data.Hugr.Extension.List as ListOp
+import Data.HugrGraph (HugrGraph(..), NodeId, registerNoOutputs)
 import qualified Data.HugrGraph as H
 import Hasochism
 
-import Control.Monad (unless)
+import Control.Monad (unless, when)
+import Control.Monad.Reader
+import Control.Monad.State
 import Data.Bifunctor (second)
 import Data.Foldable (traverse_, for_)
 import Data.Functor ((<&>))
 import qualified Data.Map as M
 import Data.Maybe (catMaybes, fromJust)
 import Data.Traversable (for)
-import Control.Monad.State
-import Data.List.NonEmpty (NonEmpty, nonEmpty)
-import GHC.Base (NonEmpty(..))
+import Data.List.NonEmpty (NonEmpty(..), nonEmpty)
 
 {-
 For each top level function definition or value in BRAT: we should have a FuncDef node in
@@ -69,6 +75,9 @@ data Container = Ctr {
   input :: NodeId,
   output :: NodeId
 }
+
+runReaderCompile :: Reader r a -> (CompilationState -> r) -> Compile a
+runReaderCompile m f = gets f <&> \st -> runReader m st
 
 makeCS :: (Graph, Namespace, Store) -> HugrGraph NodeId -> CompilationState
 makeCS (g, ns, store) hugr =
@@ -132,46 +141,65 @@ runCheckingInCompile (Req _ _) = error "Compile monad found a command it can't h
 -- To be called on top-level signatures which are already Inx-closed, but not
 -- necessarily normalised.
 compileSig :: Modey m -> CTy m Z -> Compile ([HugrType], [HugrType])
-compileSig my cty = runCheckingInCompile (evalCTy S0 my cty) <&> (\(ss :->> ts) -> (compileRo ss, compileRo ts))
+compileSig my cty = do
+  (ss :->> ts) <- runCheckingInCompile (evalCTy S0 my cty)
+  (,) <$> runReaderCompile (compileRo ss) store <*> runReaderCompile (compileRo ts) store
 
-compileCTy (ss :->> ts) = PolyFuncType [] (FunctionType (compileRo ss) (compileRo ts) bratExts)
+compileCTy :: CTy m n -> Reader Store PolyFuncType
+compileCTy (ss :->> ts) = do
+  ss <- compileRo ss
+  ts <- compileRo ts
+  pure (PolyFuncType [] (FunctionType ss ts bratExts))
 
 compileRo :: Ro m i j -- The Ro that we're processing
-          -> [HugrType]       -- The hugr type of the row
-compileRo R0 = []
-compileRo (RPr (_, ty) ro) = compileType ty:compileRo ro
-compileRo (REx (_, k) ro) = compileType (kindType k):compileRo ro
+          -> Reader Store [HugrType] -- The hugr type of the row
+compileRo R0 = pure []
+compileRo (RPr (_, ty) ro) = (:) <$> compileType ty <*> compileRo ro
+compileRo (REx (_, k) ro) = (:) <$> compileType (kindType k) <*> compileRo ro
 
 -- Val Z should already be eval'd at this point
-compileType :: Val n -> HugrType
-compileType TQ = HTQubit
-compileType TMoney = HTQubit
-compileType TBit = HTSum (SU (UnitSum 2))
-compileType TBool = HTSum (SU (UnitSum 2))
-compileType TInt = hugrInt
-compileType TNat = hugrInt
-compileType TFloat = hugrFloat
-compileType ty@(TCons _ _) = htTuple (tuple ty)
+compileType :: Val n -> Reader Store HugrType
+compileType TQ = pure HTQubit
+compileType TMoney = pure HTUnit
+compileType TBit = pure (HTSum (SU (UnitSum 2)))
+compileType TBool = pure (HTSum (SU (UnitSum 2)))
+compileType TInt = pure hugrInt
+compileType TNat = pure HTUSize
+compileType TFloat = pure hugrFloat
+compileType ty@(TCons _ _) = HTTuple <$> tuple ty
  where
-  tuple :: Val n -> [HugrType]
-  tuple (TCons hd rest) = compileType hd:tuple rest
-  tuple TNil = []
+  tuple :: Val n -> Reader Store [HugrType]
+  tuple (TCons hd rest) = (:) <$> compileType hd <*> tuple rest
+  tuple TNil = pure []
   tuple ty = error $ "Found " ++ show ty  ++ " in supposed tuple type"
-compileType TNil = htTuple []
-compileType (TVec el _) = hugrList (compileType el)
-compileType (TList el)  = hugrList (compileType el)
+compileType TNil = pure (HTTuple [])
+compileType (TVec el _) = htList <$> compileType el
+compileType (TList el)  = htList <$> compileType el
 -- All variables are of kind `TypeFor m xs`, we already checked in `kindCheckRow`
-compileType (VApp _ _) = htTuple []
+-- But what do we do if we have a type arg?
+compileType (VApp (VPar e) B0) = do
+  Store tymap vmap <- ask
+  case M.lookup e vmap of
+    Nothing -> case M.lookup e tymap of
+      Nothing -> error "wobba wobba"
+      Just (EndType Kerny ty, _) -> compileType ty
+      Just (EndType Braty (Right ty), _) -> compileType ty
+      Just (EndType Braty (Left Nat), _) -> pure HTUSize
+      Just (EndType Braty (Left (TypeFor Kernel [])), _) -> pure HTUnit
+    Just v -> compileType v
+    --Just (EndType Braty (Left _), _) -> pure (htTuple [])
 -- VFun is already evaluated here, so we don't need to call `compileSig`
-compileType (VFun _ cty) = HTFunc $ compileCTy cty
+compileType (VFun _ cty) = HTFunc <$> compileCTy cty
 compileType ty = error $ "todo: compile type " ++ show ty
 
 compileGraphTypes :: Traversable t => t (Val Z) -> Compile (t HugrType)
-compileGraphTypes = traverse ((<&> compileType) . runCheckingInCompile . eval S0)
+compileGraphTypes = traverse $ \v -> do
+  ty <- runCheckingInCompile (eval S0 v)
+  runReaderCompile (compileType ty) store
 
 -- Compile a list of types from the inputs or outputs of a node in the BRAT graph
 compilePorts :: [(a, Val Z)] -> Compile [HugrType]
-compilePorts = compileGraphTypes . map snd
+compilePorts = compileGraphTypes . fmap snd
 
 setOp :: NodeId -> HugrOp -> Compile ()
 setOp name op | track ("addOp " ++ show op ++ show name) False = undefined
@@ -199,9 +227,10 @@ compileClauses :: NodeId -> [TypedPort] -> NonEmpty (TestMatchData m, Name) -> C
 compileClauses parent ins ((matchData, rhs) :| clauses) = do
   (ns, _) <- gets bratGraph
   -- RHS has to be a box, so it must have a function type
-  outTys <- case nodeOuts (ns M.! rhs) of
-    [(_, VFun my cty)] -> compileSig my cty >>= (\(_, outs) -> pure outs)
-    _ -> error "Expected 1 kernel function type from rhs"
+  outTys <- case nodeOuts <$> M.lookup rhs ns of
+    Just [(_, VFun my cty)] -> compileSig my cty >>= (\(_, outs) -> pure outs)
+    Just _ -> error "Expected 1 kernel function type from rhs"
+    Nothing -> error "clause not found"
 
   -- Compile the match: testResult is the port holding the dynamic match result
   -- with the type `sumTy`
@@ -220,36 +249,71 @@ compileClauses parent ins ((matchData, rhs) :| clauses) = do
   didntMatch outTys parent ins = case nonEmpty clauses of
     Just clauses -> compileClauses parent ins clauses
     -- If there are no more clauses left to test, then the Hugr panics
-    Nothing -> let sig = FunctionType (snd <$> ins) outTys ["BRAT"] in
-      addNodeWithInputs "Panic" (parent, OpCustom (CustomOp "BRAT" "panic" sig [])) ins outTys
+    Nothing -> panic parent "no match!" ins outTys
 
   didMatch :: [HugrType] -> NodeId -> [TypedPort] -> Compile [TypedPort]
-  didMatch outTys parent ins = gets bratGraph >>= \(ns,_) -> case ns M.! rhs of
-    BratNode (Box src tgt) _ _ -> do
+  didMatch outTys parent ins = gets bratGraph >>= \(ns,_) -> case M.lookup rhs ns of
+    Just (BratNode (Box src tgt) _ _) -> do
       ctr@Ctr {parent=dfgId} <- freshNodeWithIO "DidMatch" parent
       setOp dfgId (OpDFG (DFG (FunctionType (snd <$> ins) outTys bratExts) []))
       compileBox ctr (src, tgt)
       for_ (zip (fst <$> ins) (Port dfgId <$> [0..])) addEdge
       pure $ zip (Port dfgId <$> [0..]) outTys
-    _ -> error "RHS should be a box node"
+    Just _ -> error "RHS should be a box node"
+    Nothing -> error " hingmy not found"
 
-compileBox :: Container  -> (Name, Name) -> Compile ()
+panic :: NodeId -> String -> [TypedPort] -> [HugrType] -> Compile [TypedPort]
+panic parent msg ins outTys = do
+  let sig = FunctionType (HTError : (snd <$> ins)) outTys ["BRAT"]
+  signalConst <- addNodeWithInputs "ErrorSigConst"
+                 (parent, OpConst (ConstOp (HVUSize 1))) [] [HTUSize]
+  errSignal <- addNodeWithInputs "ErrorSigLoad"
+               (parent, OpLoadConstant (LoadConstantOp HTUSize)) signalConst [HTUSize]
+
+  msgConst <- addNodeWithInputs "ErrorStringConst"
+              (parent, OpConst (ConstOp (HVString msg))) [] [HTString]
+  errStr <- addNodeWithInputs "ErrorStringLoad"
+            (parent, OpLoadConstant (LoadConstantOp HTString)) msgConst [HTString]
+  errs <- addNodeWithInputs "MakeError"
+          (parent, OpCustom (CustomOp "prelude" "MakeError"
+                             (FunctionType
+                              [HTUSize, HTString]
+                              [HTOpaque "prelude" "error" [] TBAny]
+                              []) [] [("source", "panic")]))
+          (errSignal ++ errStr)
+          [HTString]
+  case errs of
+    [err] -> let inRow = TASequence (TAType . snd <$> ins)
+                 outRow = TASequence (TAType <$> outTys)
+                 op = CustomOp "prelude" "panic" sig [inRow, outRow] [("source", "panic")]
+             in addNodeWithInputs "Panic" (parent, OpCustom op) (err:ins) outTys
+    _ -> error "wtf?"
+
+data BoxInfo = BratBox () | KernBox
+
+compileBox :: Container  -> (Name, Name) -> Compile BoxInfo
 -- note: we used to compile only KernelNode's here, this may not be right
 compileBox (Ctr parent srcN tgtN) (src, tgt) = do
   -- Compile Source
-  node <- gets ((M.! src) . fst . bratGraph)
+  map <- gets (fst . bratGraph)
+  let node = map M.! src
   trackM ("compileSource (" ++ show parent ++ ") " ++ show src ++ " " ++ show node)
-  let src_outs = case node of
-               (BratNode Source [] outs) -> outs
-               (KernelNode Source [] outs) -> outs
+  let (kind, src_outs) = case node of
+        (BratNode Source [] outs) -> (Brat, outs)
+        (KernelNode Source [] outs) -> (Kernel, outs)
   srcTys <- compilePorts src_outs
   setOp srcN (OpIn (InputNode srcTys [("source", "Source"), ("parent", show parent)]))
   registerCompiled src srcN
   compileTarget parent tgtN tgt
+  case kind of
+    Brat -> pure $ BratBox ()
+    Kernel -> pure KernBox
 
 compileTarget :: NodeId -> NodeId -> Name -> Compile ()
 compileTarget parent tgtN tgt = do
-  node <- gets ((M.! tgt) . fst . bratGraph)
+  node <- gets (fst . bratGraph) >>= \ns -> case M.lookup tgt ns of
+    Just node -> pure node
+    Nothing -> error "sad but true :("
   trackM ("compileTarget (" ++ show parent ++ ") " ++ show tgt ++ " " ++ show node)
   let tgt_ins = case node of
                (BratNode Target ins []) -> ins
@@ -276,7 +340,7 @@ compileWithInputs parent name = gets (M.lookup name . compiled) >>= \case
       Nothing -> pure Nothing
       Just (tgtNodeId, edges) -> do
         registerCompiled name tgtNodeId
-        for_ edges (\(src, tgtPort) -> addEdge (src, Port tgtNodeId tgtPort))
+        () <- for_ edges (\(src, tgtPort) -> addEdge (src, Port tgtNodeId tgtPort))
         pure $ Just tgtNodeId
  where
   -- If we only care about the node for typechecking, then drop it and return `Nothing`.
@@ -286,7 +350,9 @@ compileWithInputs parent name = gets (M.lookup name . compiled) >>= \case
     Just _ -> error "Kernel contained call to global; should have been a splice"
     _ -> do
       (ns, _) <- gets bratGraph
-      let node = ns M.! name
+      let node = case M.lookup name ns of
+            Just node -> node
+            Nothing -> error "AEewafoihwefh;"
       trackM ("compileNode (" ++ show parent ++ ") " ++ show name ++ " " ++ show node)
       nod_edge_info <- case node of
         (BratNode {}) -> error "Can't compile classical Brat"
@@ -305,7 +371,7 @@ compileWithInputs parent name = gets (M.lookup name . compiled) >>= \case
                -> Compile (Maybe (NodeId, Int, [(PortId NodeId, Int)]))
   compileNode' thing ins outs = case thing of
     Const tm -> default_edges <$> (compilePorts outs >>= (compileConst parent tm . head))
-    Splice outPort@(Ex outNode _) -> default_edges <$> do
+    Splice outPort@(Ex outNode _) -> do
       ins <- compilePorts ins
       outs <- compilePorts outs
       let sig = FunctionType ins outs bratExts
@@ -315,11 +381,13 @@ compileWithInputs parent name = gets (M.lookup name . compiled) >>= \case
           (ns, _) <- gets bratGraph
           case M.lookup outNode ns of
             Just (BratNode (Prim (ext,op)) _ [(_, VFun Kerny _)]) -> do
-              addNode (show suffix) (parent, OpCustom (CustomOp ext op sig []))
+              default_edges
+              <$>
+              addNode (show suffix) (parent, OpCustom (CustomOp ext op sig [] []))
             x -> error $ "Expected a Prim kernel node but got " ++ show x
         -- All other evaled things are turned into holes to be substituted later
 
-        Nothing -> addHole parent sig outPort
+        Nothing -> default_edges <$> addHole parent sig outPort
 
     Source -> error "Source found outside of compileBox"
 
@@ -328,14 +396,15 @@ compileWithInputs parent name = gets (M.lookup name . compiled) >>= \case
     Id | Nothing <- filePrefix ["decl"] name -> default_edges <$> do
       -- not a top-level decl, just compile it as an Id (TLDs handled in compileNode)
       let [(_,ty)] = ins -- fail if more than one input
-      addNode "Id" (parent, OpNoop (NoopOp (compileType ty)))
+      ty <- runReaderCompile (compileType ty) store
+      addNode "Id" (parent, OpNoop (NoopOp ty))
 
     Constructor c -> default_edges <$> do
       ins <- compilePorts ins
       case outs of
-        [(_, VCon tycon _)] -> do
+        [(_, VCon tycon args)] -> do
           outs <- compilePorts outs
-          compileConstructor parent tycon c (FunctionType ins outs ["BRAT"])
+          compileConstructor parent (tycon, args) c (FunctionType ins outs ["BRAT"])
     PatternMatch cs -> default_edges <$> do
       ins <- compilePorts ins
       outs <- compilePorts outs
@@ -346,11 +415,21 @@ compileWithInputs parent name = gets (M.lookup name . compiled) >>= \case
       setOp outputNode (OpOut (OutputNode (snd <$> ccOuts)  [("source", "PatternMatch"), ("parent", show dfgId)]))
       for_ (zip (fst <$> ccOuts) (Port outputNode <$> [0..])) addEdge
       pure dfgId
+    Selector (PrefixName [] "cons") -> default_edges <$> do
+      ins <- compilePorts ins
+      outs <- compilePorts outs
+      case (ins, outs) of
+        ([HTList elemTy _], [_, _]) ->
+          addNode "select_cons" (parent, OpCustom (CustomOp "builtin" "uncons" (FunctionType ins outs [])  [TAType elemTy] [("source", "selector")]))
     Selector _c -> error "Todo: selector"
     x -> error $ show x ++ " should have been compiled outside of compileNode"
-
-compileConstructor :: NodeId -> QualName -> QualName -> FunctionType -> Compile NodeId
-compileConstructor parent tycon con sig
+compileConstructor :: NodeId -> (QualName, [Val Z]) -> QualName -> FunctionType -> Compile NodeId
+-- TODO: Make a custom value for empty list, but something that can just be picked
+-- up by the hugr model output... maybe? or better as JSON? not sure??
+compileConstructor parent (CVec, [ty, _]) CNil _ = do
+  elemTy <- runReaderCompile (compileType ty) store
+  addNode "new_empty" (parent, OpCustom (listOp ListOp.New elemTy))
+compileConstructor parent (tycon, _) con sig
   | Just b <- isBool con = do
       -- A boolean value is a tag which takes no inputs and produces an empty tuple
       -- This is the same thing that happens in Brat.Checker.Clauses to make the
@@ -468,6 +547,13 @@ compileMatchSequence parent portTable (MatchSequence {..}) = do
     let ins = as ++ scrutinee:bs
     makeRowTag "DidNotMatch" parent 0 sumTy ins
 
+makeHugrBool :: String -> NodeId -> Bool -> Compile [TypedPort]
+makeHugrBool hint parent b =
+  let tag = if b then 1 else 0 in
+    addNodeWithInputs (hint ++ "_bool") (parent, OpTag (TagOp tag [[],[]] [])) [] [boolTy]
+ where
+  boolTy = HTSum (SU (UnitSum 2))
+
 makeRowTag :: String -> NodeId -> Int -> SumOfRows -> [TypedPort] -> Compile [TypedPort]
 makeRowTag hint parent tag sor@(SoR sumRows) ins =
   if sumRows !! tag == (snd <$> ins)
@@ -482,9 +568,10 @@ getSumVariants ty = error $ "Expected a sum type, got " ++ show ty
 
 -- This should only be called by the logic which creates conditionals, because
 -- wires that exist in the brat graph are already going to be added at the end.
-addNodeWithInputs :: String -> (NodeId, HugrOp) -> [TypedPort]
-                   -> [HugrType] -- The types of the outputs
-                   -> Compile [TypedPort] -- The output wires
+addNodeWithInputs :: String -> (NodeId, HugrOp)
+                  -> [TypedPort] -- Inputs
+                  -> [HugrType] -- The types of the outputs
+                  -> Compile [TypedPort] -- The output wires
 addNodeWithInputs name op inWires outTys = do
   nodeId <- addNode name op
   for_ (zip (fst <$> inWires) (Port nodeId <$> [0..])) addEdge
@@ -502,7 +589,7 @@ makeConditional lbl parent discrim otherInputs cases = do
   outTyss_cases <- for (zip (zip [0..] cases) rows) (\((ix, (name, f)), row) -> makeCase condId name ix (row ++ (snd <$> otherInputs)) f)
   let outTys = if allRowsEqual (fst <$> outTyss_cases)
                then fst (head outTyss_cases)
-               else error "Conditional output types didn't match"
+               else error $ "Conditional output types didn't match: " ++ show (fst <$> outTyss_cases)
   let condOp = OpConditional (Conditional rows (snd <$> otherInputs) outTys [("label", lbl)])
   setOp condId condOp
   onHugr $ H.setFirstChildren condId (snd <$> outTyss_cases)
@@ -510,7 +597,12 @@ makeConditional lbl parent discrim otherInputs cases = do
   traverse_ addEdge (zip (fst <$> otherInputs) (Port condId <$> [1..]))
   pure $ zip (Port condId <$> [0..]) outTys
  where
-  makeCase :: NodeId -> String -> Int -> [HugrType] -> (NodeId -> [TypedPort] -> Compile [TypedPort]) -> Compile ([HugrType], NodeId)
+  makeCase :: NodeId
+           -> String
+           -> Int
+           -> [HugrType]
+           -> (NodeId -> [TypedPort] -> Compile [TypedPort])
+           -> Compile ([HugrType], NodeId)
   makeCase parent name ix tys f = do
     (Ctr caseId inpId outId) <- freshNodeWithIO name parent
     setOp inpId (OpIn (InputNode tys [("source", "makeCase." ++ show ix), ("context", lbl ++ "/" ++ name), ("parent", show parent)]))
@@ -526,10 +618,78 @@ makeConditional lbl parent discrim otherInputs cases = do
   allRowsEqual [_] = True
   allRowsEqual (x:xs) = all (x==) xs
 
+assertOne :: Show a => [a] -> Compile a
+assertOne [a] = pure a
+assertOne xs = error $ "assertOne failed: got " ++ show xs
+
+-- For the sake of undoing tests, we have to return the original scrutinee if
+-- the test fails. So we return a sum type with the original type on the left
+-- and the refined values on the right.
 compilePrimTest :: NodeId
                 -> TypedPort -- The thing that we're testing
                 -> PrimTest HugrType -- The test to run
                 -> Compile TypedPort
+compilePrimTest parentId port@(_, ty@(HTSum (SU (UnitSum 2)))) (PrimCtorTest con CBit _ [])
+ | Just cases <- casesFor con = do
+  makeConditional "bool_discrim" parentId port [port] cases >>= \case
+    [condOut] -> pure condOut
+    _ -> error "Invalid"
+ where
+  casesFor CTrue = Just [("lift", left), ("success", constUnit)]
+  casesFor CFalse = Just [("success", constUnit), ("lift", left)]
+  casesFor _  = Nothing
+
+  left :: NodeId
+       -> [TypedPort]
+       -> Compile [TypedPort]
+  left parentId [inp] = makeRowTag "lift_bool" parentId 0 (SoR [[ty],[]]) [inp]
+
+  constUnit :: NodeId -> [TypedPort] -> Compile [TypedPort]
+  constUnit parentId [_] = makeRowTag "unit" parentId 1 (SoR [[ty], []]) []
+
+--compilePrimTest parentId (_, HTUnit) (PrimCtorTest CNil CNil _ []) =
+--  makeRowTag "true" parentId 1 (SoR [[HTUnit]]) [] >>= assertOne
+
+compilePrimTest _parentId port@(_, HTUnit) (PrimCtorTest CNil CNil _ []) = pure port
+{-
+                                                                               do
+  let sig = FunctionType [HTUnit] [] []
+      op = OpCustom (CustomOp "builtin" "delete_unit" sig [] [("source", "compilePrimTest")])
+  -- Don't know if it's linear or not, so we have to discard?
+  discardNode <- addNode "discard_empty" (parentId, op)
+  addEdge (fst port, Port discardNode 0)
+  onHugr (registerNoOutputs discardNode)
+  pure ()
+  makeRowTag "true" parentId 1 (SoR [[listTy], []]) [] >>= assertOne
+-}
+
+compilePrimTest parentId port@(_, listTy@(HTList elemTy bound)) (PrimCtorTest con CVec _ outs) = case (con,outs) of
+  (CNil, []) -> do
+    when (bound == TBAny) $ do
+      -- TODO: janky AF?
+      discardNode <- addNode "discard_empty" (parentId, OpCustom (listOp ListOp.Discard elemTy))
+      addEdge (fst port, Port discardNode 0)
+      onHugr (registerNoOutputs discardNode)
+      pure ()
+    makeRowTag "true" parentId 1 (SoR [[listTy], []]) [] >>= assertOne
+  (CCons, [_,_]) ->
+    addNodeWithInputs "unconsPT" (parentId, addMetadata [("Source", "unconsPT")] $ OpCustom (listOp ListOp.Pop elemTy)) [port] [listTy, HTOption [elemTy]] >>= \case
+      [tl, hd_option] -> do
+        let sumTy = SoR [[listTy], [elemTy,listTy]]
+        outs <- makeConditional "option_unwrap" parentId hd_option [tl]
+          [("panic_if_none", \cond [tl] -> do
+              outs <- panic cond "unwrapped none" [tl] [snd tl]
+              makeRowTag "panic" cond 0 sumTy outs)
+          ,("unpack", \cond [hd,tl] -> makeRowTag "pure" cond 1 sumTy [hd,tl])
+          ]
+        assertOne outs
+      _ -> error "impossible"
+  (CSnoc, [_tl,_hd]) -> error "todo"
+  (CConcatEqEven, [_l,_r]) -> error "todo"
+  (CConcatEqOdd, [_l,_m,_r]) -> error "todo"
+  (CRiffle, [_odds,_evens]) -> error "todo"
+  _ -> error "Bad constructor for vec"
+
 compilePrimTest parent (port, ty) (PrimCtorTest c tycon unpackingNode outputs) = do
   let sumOut = HTSum (SG (GeneralSum [[ty], snd <$> outputs]))
   let sig = FunctionType [ty] [sumOut] ["BRAT"]
@@ -539,7 +699,8 @@ compilePrimTest parent (port, ty) (PrimCtorTest c tycon unpackingNode outputs) =
                        "BRAT"
                        ("PrimCtorTest::" ++ show tycon ++ "::" ++ show c)
                        sig
-                       []))
+                       []
+                       [("source", "compilePrimTest")]))
   addEdge (port, Port testId 0)
   registerCompiled unpackingNode testId
   pure (Port testId 0, sumOut)
@@ -552,18 +713,46 @@ compilePrimTest parent port@(_, ty) (PrimLitTest tm) = do
   let sumOut = HTSum (SG (GeneralSum [[ty], []]))
   let sig = FunctionType [ty, ty] [sumOut] ["BRAT"]
   head <$> addNodeWithInputs ("PrimLitTest " ++ show tm)
-           (parent, OpCustom (CustomOp "BRAT" ("PrimLitTest::" ++ show ty) sig []))
+           (parent, OpCustom (CustomOp "BRAT" ("PrimLitTest::" ++ show ty) sig [] []))
            [port, loadPort]
            [sumOut]
 
+-- Shouldn't be used for bool constructors
 constructorOp :: QualName -> QualName -> FunctionType -> HugrOp
-constructorOp tycon c sig = OpCustom (CustomOp "BRAT" ("Ctor::" ++ show tycon ++ "::" ++ show c) sig [])
+--constructorOp CBit CTrue (FunctionType [] [HTSum (SU (UnitSum 2))] _) = makeRowTag "constructorOp"
+constructorOp CVec CCons sig@(FunctionType [elemTy, _] _ _)
+ = OpCustom (CustomOp "builtin" "Vec::cons" sig [TAType elemTy] [("source", "constructorOp")])
+constructorOp CVec CSnoc sig@(FunctionType [_, elemTy] _ _)
+ = OpCustom (CustomOp "builtin" "Vec::snoc" sig [TAType elemTy] [("source", "constructorOp")])
+-- TODO: Implement maketupel
+constructorOp CCons CCons _ft@(FunctionType _ins [_out] _) = undefined
+{-
+  let tupleContents = case ins of
+        [hd, HTTuple tl] -> hd:tl
+      sig = FunctionType ins out []
+  in OpCustom (CustomOp "builtin" "Tuple::cons" sig [TAType <$> tupleContents] []
+-}
+-- OpMakeTuple (MakeTupleOp tupleContents)
+constructorOp CNil CNil (FunctionType {}) = OpMakeTuple (MakeTupleOp [])
 
 undoPrimTest :: NodeId
              -> [TypedPort] -- The inputs we have to put back together
              -> HugrType -- The type of the thing we're making
              -> PrimTest HugrType -- The test to undo
              -> Compile TypedPort
+undoPrimTest parent [] (HTSum (SU (UnitSum 2))) (PrimCtorTest con CBit _ _)
+ | Just b <- isBool con
+ = makeHugrBool "undoPrimTest" parent b >>= \case
+     [bool] -> pure bool
+     _ -> error "invalid thing"
+ where
+  isBool CFalse = Just False
+  isBool CTrue = Just True
+  isBool _ = Nothing
+undoPrimTest parent [] ty@(HTList elemTy _) (PrimCtorTest CNil CVec _ _) = do
+  -- Copied from compileConstructor out of laziness
+  emptyList <- addNode "new_empty" (parent, OpCustom (listOp ListOp.New elemTy))
+  pure (Port emptyList 0, ty)
 undoPrimTest parent inPorts outTy (PrimCtorTest c tycon _ _) = do
   let sig = FunctionType (snd <$> inPorts) [outTy] ["BRAT"]
   head <$> addNodeWithInputs
@@ -577,25 +766,38 @@ undoPrimTest parent inPorts outTy (PrimLitTest tm) = do
   head <$> addNodeWithInputs "LitLoad" (parent, OpLoadConstant (LoadConstantOp outTy))
            [(Port constId 0, outTy)] [outTy]
 
+{-
+vectoriseKernel :: (Namespace, Store, Graph)
+                -> String -> Name
+                -> (HugrGraph NodeId, [(NodeId, OutPort)])
+vectoriseKernel = undefined
+-}
+
 compileKernel :: (Namespace, Store, Graph)
               -> String -> Name
               -> (HugrGraph NodeId, [(NodeId, OutPort)])
 compileKernel (nsp, store, g@(ns, _)) desc name = (hgr, holelist) where
-  (src_tgt, outs) = case ns M.! name of
+  (src_tgt, outs) = case M.lookup name ns of
       -- All top-level functions are compiled into Box-es, which should look like this:
-    (BratNode (Box src tgt) [] outs) -> ((src, tgt), outs)
-    nt -> error $ "Can only compile Box nodes, not " ++ show nt ++ " (for " ++ show name ++ ")"
+    Just (BratNode (Box src tgt) [] outs) -> ((src, tgt), outs)
+    Just nt -> error $ "Can only compile Box nodes, not " ++ show nt ++ " (for " ++ show name ++ ")"
+    Nothing -> error "Kernel not found"
   cty = case outs of
     [(_, VFun Kerny cty)] -> cty
   (startHugr, nsp') = runState (H.new desc (OpDFG $ DFG (FunctionType hInTys hOutTys bratExts) [])) nsp
   (hgr, holelist) = flip evalState (makeCS (g, nsp', store) startHugr) $ do
     ctr <- makeIO desc (H.getRoot startHugr)
-    compileBox ctr src_tgt
-    hugr <- gets hugr
-    hs <- gets holes
-    pure (hugr, hs <>> [])
+    compileBox ctr src_tgt >>= \case
+      BratBox () -> error "Not a kernel box?"
+      KernBox -> do
+        hugr <- gets hugr
+        hs <- gets holes
+        trackM ("HOLES\n" ++ show hs)
+        pure (hugr, hs <>> [])
 
-  (hInTys, hOutTys) = runLocalChecking (evalCTy S0 Kerny cty <&> (\(ss :->> ts) -> (compileRo ss, compileRo ts)))
+  -- For some reason, we have [] -> [] coming back from here
+  (hInTys, hOutTys) = case runLocalChecking (evalCTy S0 Kerny cty) of
+    ss :->> ts -> (runReader (compileRo ss) store, runReader (compileRo ts) store)
 
   runLocalChecking :: Free CheckingSig t -> t
   runLocalChecking (Ret t) = t

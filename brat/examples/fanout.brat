@@ -1,4 +1,4 @@
-open import lib.kernel (CX)
+open import lib.kernel (CX, measure)
 
 -- note a single Vec output would be [3,5,7]
 --!exec [3, 5, 7] --> 3, 5, 7
@@ -24,10 +24,11 @@ swap_vec(qs) = [\/](swap(Qubit, Qubit)([/\](qs)))
 pack_mid(Nat, Nat, Nat, Nat) -> Nat, Vec(Nat, 2), Nat
 pack_mid = { (x=>x), [\/], .. }
 
-ext "" f :: { Vec(Qubit, 2) -o Bit }
+f(Vec(Qubit, 2)) -o Money, Bit, Money, Bit
+f([q,q']) = measure(q), measure(q')
 
 --!exec-hugr
-g(Qubit, Qubit) -o Bit
+g(Qubit, Qubit) -o Money, Bit, Money, Bit
 g = [\/]; f
 
 poly(X :: *) -> { Vec(X, 3) -> X, X, X }

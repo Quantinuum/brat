@@ -3,16 +3,14 @@
 
 module Data.Hugr where
 
--- Definitions of data structures which make up a hugr, along with serialisation
--- to JSON. There's a lot of mutual dependency, so this contains Ops, Types and
--- Values.
+-- Definitions of data structures which make up a hugr.
+-- There's a lot of mutual dependency, so this contains Ops, Types and Values.
 
-import Data.Aeson
-import qualified Data.Aeson.KeyMap as KeyMap
 import qualified  Data.Set as S
-import Data.Text (Text, pack)
 
 import Brat.Syntax.Simple
+
+type Metadata = [(String, String)]
 
 orderEdgeOffset :: Int
 orderEdgeOffset = -1
@@ -22,10 +20,6 @@ data PortId node = Port
   , offset :: Int
   }
  deriving (Eq, Functor, Show)
-
-instance ToJSON node => ToJSON (PortId node) where
-  toJSON (Port node offset) = toJSON (node, offset')
-    where offset' = if offset == orderEdgeOffset then Nothing else Just offset
 
 -- We should be able to work out exact extension requirements for our functions,
 -- but instead we'll overapproximate.
@@ -66,59 +60,52 @@ sumOfRows ty = error $ show ty ++ " isn't a sum of row tuples"
 compileSumOfRows :: SumOfRows -> HugrType
 compileSumOfRows (SoR rows) = HTSum (SG (GeneralSum rows))
 
-hugrRotation :: HugrType
-hugrRotation = HTOpaque "tket.rotation" "rotation" [] TBCopy
-
 -- Depends on HugrValue (via TypeArg in HTOpaque)
 data HugrType
   = HTQubit
   | HTUSize
   | HTArray
+  | HTString
   | HTSum SumType
   | HTOpaque {-extension :: -}String {-type id :: -}String [TypeArg] TypeBound
   | HTFunc PolyFuncType
+  | HTAny
  deriving (Eq, Show)
 
-class JSONParent n where
-  toJSONp :: n -> Value -> Value
+pattern HTUnit :: HugrType
+pattern HTUnit = HTSum (SG (GeneralSum [[]]))
 
-instance ToJSON HugrType where
-  toJSON HTQubit = object ["t" .= ("Q" :: Text)]
-  toJSON (HTSum (SU (UnitSum size))) = object ["t" .= ("Sum" :: Text)
-                                              ,"s" .= ("Unit" :: Text)
-                                              ,"size" .= size
-                                              ]
-  toJSON (HTSum (SG (GeneralSum rows))) = object ["t" .= ("Sum" :: Text)
-                                                 ,"s" .= ("General" :: Text)
-                                                 ,"rows" .= rows
-                                                 ]
-  toJSON HTUSize = object ["t" .= ("I" :: Text)]
-  toJSON (HTOpaque ext id args bound) = object ["t" .= ("Opaque" :: Text)
-                                               ,"extension" .= pack ext
-                                               ,"id" .= pack id
-                                               ,"args" .= args
-                                               ,"bound" .= bound
-                                               ]
-  toJSON (HTFunc sig) = object ["t" .= ("G" :: Text)
-                               ,"input" .= input (body sig)
-                               ,"output" .= output (body sig)
-                               ,"extension_reqs" .= extensions (body sig)
-                               ]
-  toJSON ty = error $ "todo: json of " ++ show ty
+pattern HTBool :: HugrType
+pattern HTBool = HTSum (SU (UnitSum 2))
 
-htTuple :: [HugrType] -> HugrType
-htTuple row = HTSum (SG (GeneralSum [row]))
+pattern HTTuple :: [HugrType] -> HugrType
+pattern HTTuple row = HTSum (SG (GeneralSum [row]))
+
+pattern HTRotation :: HugrType
+pattern HTRotation = HTOpaque "tket.rotation" "rotation" [] TBCopy
+
+pattern HTOption :: [HugrType] -> HugrType
+pattern HTOption tys = HTEither [] tys
+
+pattern HTEither :: [HugrType] -> [HugrType] -> HugrType
+pattern HTEither ls rs = HTSum (SG (GeneralSum [ls, rs]))
+
+htList :: HugrType -> HugrType
+htList ty = HTList ty (boundOf ty)
+
+pattern HTError :: HugrType
+pattern HTError = HTOpaque "prelude" "error" [] TBAny
+
+pattern HTList :: HugrType -> TypeBound -> HugrType
+pattern HTList ty bound = HTOpaque "collections.list" "List" [TAType ty] bound
+
+--htArray :: HugrType -> HTValue -> HugrType
+--htArray elemTy size = HTOpaque "collections::array" "array" [size, elemTy] TBAny
 
 data PolyFuncType = PolyFuncType
  { params :: [TypeParam]
  , body   :: FunctionType
  } deriving (Eq, Show)
-
-instance ToJSON PolyFuncType where
-  toJSON (PolyFuncType params body) = object ["t" .= ("G" :: Text)
-                                             ,"params" .= params
-                                             ,"body" .= body
-                                             ]
 
 data CustomTypeArg = CustomTypeArg
  { typ :: CustomType
@@ -128,11 +115,6 @@ data CustomTypeArg = CustomTypeArg
 data CustomType deriving (Eq, Show)
 
 data TypeBound = TBEq | TBCopy | TBAny deriving (Eq, Ord, Show)
-
-instance ToJSON TypeBound where
-  toJSON TBEq = "E"
-  toJSON TBCopy = "C"
-  toJSON TBAny = "A"
 
 data TypeArgVariable = TypeArgVariable
  { idx :: Int
@@ -148,32 +130,13 @@ data TypeArg
  | TAVariable TypeArgVariable
  deriving (Eq, Show)
 
-instance ToJSON TypeArg where
-  toJSON (TAType ty) = object ["tya" .= ("Type" :: Text)
-                              ,"ty" .= ty
-                              ]
-  toJSON (TANat n) = object ["tya" .= ("BoundedNat" :: Text)
-                            ,"n" .= n
-                            ]
-  toJSON (TASequence args) = object ["tya" .= ("Sequence" :: Text)
-                                    ,"elems" .= args
-                                    ]
-
 data TypeParam = TypeParam deriving (Eq, Show)
-instance ToJSON TypeParam where
-  toJSON = undefined
 
 data FunctionType = FunctionType
  { input :: [HugrType]
  , output :: [HugrType]
  , extensions :: [ExtensionId]
  } deriving (Eq, Show)
-
-instance ToJSON FunctionType where
-  toJSON (FunctionType ins outs exts) = object ["input" .= ins
-                                               ,"output" .= outs
-                                               ,"extension_reqs" .= exts
-                                               ]
 
 data Array = Array
  { ty :: HugrType
@@ -193,9 +156,6 @@ boundOf (HTSum (SG (GeneralSum rows))) = maximum (TBEq:(boundOfList <$> rows))
 boundOf (HTFunc _) = TBCopy
 boundOf _ = error "unimplemented bound"
 
-hugrList :: HugrType -> HugrType
-hugrList ty = HTOpaque "Collections" "List" [TAType ty] (boundOf ty)
-
 intWidth :: Int
 intWidth = 6  -- 2^6 = 64 bits
 
@@ -204,6 +164,9 @@ hugrInt = HTOpaque "arithmetic.int.types" "int" [TANat intWidth] TBEq
 
 hugrFloat :: HugrType
 hugrFloat = HTOpaque "arithmetic.float.types" "float64" [] TBCopy
+
+builtinFloat :: HugrType
+builtinFloat = HTOpaque "core" "float" [] TBCopy
 
 
 ------------------------------------ VALUES ------------------------------------
@@ -214,33 +177,22 @@ data HugrValue
  = HVFunction (Hugr Int)
  | HVTuple [HugrValue]
  | HVExtension [ExtensionName] HugrType CustomConst
+ | HVUSize Int
+ | HVISize Int
+ | HVString String
+ | HVFloat Double
  deriving (Eq, Show)
 
-instance ToJSON HugrValue where
-  toJSON (HVFunction h) = object ["v" .= ("Function" :: Text)
-                                 ,"hugr" .= h
-                                 ]
-  toJSON (HVTuple vs) = object ["v" .= ("Tuple" :: Text)
-                                  ,"vs" .= vs
-                                  ]
-  toJSON (HVExtension exts ty val) = object ["v" .= ("Extension" :: Text)
-                                            ,"typ" .= ty
-                                            ,"value" .= val
-                                            ,"extensions" .= exts
-                                            ]
-
 hvUnit = HVTuple []
-hvFloat x = HVExtension ["arithmetic.float_types"] hugrFloat
-            (CC "ConstF64" (KeyMap.singleton "value" x))
-hvInt x = HVExtension ["arithmetic.int_types"] hugrInt
-          (CC "ConstInt" (KeyMap.insert "log_width" 6 (KeyMap.singleton "value" x)))
-hvRotation rad = HVExtension ["tket.rotation"] hugrRotation
-                 (CC "ConstRotation" (KeyMap.singleton "half_turns" (rad / pi)))
+hvRotation rad = HVExtension
+                 ["tket.rotation"]
+                 HTRotation
+                 (CC "ConstRotation" [("half_turns", HVFloat (rad / pi))])
 
 valFromSimple :: SimpleTerm -> HugrValue
-valFromSimple (Num x) = hvInt x
-valFromSimple (Float x) = hvFloat x
-valFromSimple (Text _) = error "todo"
+valFromSimple (Num x) = HVISize x
+valFromSimple (Float x) = HVFloat x
+valFromSimple (Text t) = HVString t
 valFromSimple Unit = hvUnit
 
 -------------------------------------- OPS -------------------------------------
@@ -248,38 +200,17 @@ valFromSimple Unit = hvUnit
 
 data ModuleOp = ModuleOp deriving (Eq, Show)
 
-instance JSONParent ModuleOp where
-  toJSONp ModuleOp parent = object ["parent" .= parent
-                                   ,"op" .= ("Module" :: Text)
-                                   ]
-
 data FuncDefn = FuncDefn
  { name :: String
  , signature_ :: PolyFuncType
  , metadata :: [(String, String)]
  } deriving (Eq, Show)
 
-instance JSONParent FuncDefn where
-  toJSONp (FuncDefn { .. }) parent = object ["parent" .= parent
-                                            ,"op" .= ("FuncDefn" :: Text)
-                                            ,"name" .= name
-                                            ,"signature" .= signature_
-                                            ,"metadata" .= metadata
-                                            ]
-
-data CustomConst where
-  CC :: forall a. (Eq a, Show a, ToJSON a) => String -> a -> CustomConst
-
-instance Eq CustomConst where
-  (CC tag cts) == (CC tag' cts') = tag == tag' && (toJSON cts == toJSON cts')
+data CustomConst = CC String [(String, HugrValue)] -- Named type args
+ deriving Eq
 
 instance Show CustomConst where
   show (CC tag cts) = "Const(" ++ tag ++ ")(" ++ show cts ++ ")"
-
-instance ToJSON CustomConst where
-  toJSON (CC tag cts) = object ["c" .= pack tag
-                               ,"v" .= cts
-                               ]
 
 type ExtensionName = String
 
@@ -287,37 +218,15 @@ data ConstOp = ConstOp
  { const :: HugrValue
  } deriving (Eq, Show)
 
-instance JSONParent ConstOp where
-  toJSONp (ConstOp {..}) parent = object ["parent" .= parent
-                                         ,"op" .= ("Const" :: Text)
-                                         ,"v" .= const
-                                         ]
-
-
-
 data InputNode = InputNode
  { types  :: [HugrType]
  , metadata :: [(String, String)]
  } deriving (Eq, Show)
 
-instance JSONParent InputNode where
-  toJSONp (InputNode types metadata) parent = object ["parent" .= parent
-                                                     ,"op" .= ("Input" :: Text)
-                                                     ,"types" .= types
-                                                     ,"metadata" .= metadata
-                                                     ]
-
 data OutputNode = OutputNode
  { types  :: [HugrType]
  , metadata :: [(String, String)]
  } deriving (Eq, Show)
-
-instance JSONParent OutputNode where
-  toJSONp (OutputNode { .. }) parent = object ["parent" .= parent
-                                              ,"op" .= ("Output" :: Text)
-                                              ,"types" .= types
-                                              ,"metadata" .= metadata
-                                              ]
 
 data Conditional = Conditional
  { sum_rows :: [[HugrType]]
@@ -326,48 +235,15 @@ data Conditional = Conditional
  , metadata :: [(String, String)]
  } deriving (Eq, Show)
 
-instance JSONParent Conditional where
-  toJSONp (Conditional { .. }) parent
-   = object ["op" .= ("Conditional" :: Text)
-            ,"parent" .= parent
-            ,"sum_rows" .= sum_rows
-            ,"other_inputs" .= other_inputs
-            ,"outputs" .= outputs
-            ,"extension_delta" .= ([] :: [Text])
-            ,"metadata" .= metadata
-            ]
-
 data Case = Case
   { signature_ :: FunctionType
   , metadata :: [(String, String)]
   } deriving (Eq, Show)
 
-instance JSONParent Case where
-  toJSONp (Case { .. }) parent = object ["op" .= ("Case" :: Text)
-                                        ,"parent" .= parent
-                                        ,"signature" .= signature_
-                                        ,"metadata" .= metadata
-                                        ]
-
-{-
-data Const = Const
- { parent :: Int
- , value :: HugrValue
- , typ :: HugrType
- }
--}
-
 data DFG = DFG
  { signature_ :: FunctionType
  , metadata :: [(String, String)]
  } deriving (Eq, Show)
-
-instance JSONParent DFG where
-  toJSONp (DFG { .. }) parent = object ["op" .= ("DFG" :: Text)
-                                       ,"parent" .= parent
-                                       ,"signature" .= signature_
-                                       ,"metadata" .= metadata
-                                       ]
 
 data TagOp = TagOp
  { tag :: Int
@@ -375,42 +251,17 @@ data TagOp = TagOp
  , metadata :: [(String, String)]
  } deriving (Eq, Show)
 
-instance JSONParent TagOp where
-  toJSONp (TagOp tag variants metadata) parent
-   = object ["parent" .= parent
-            ,"op" .= ("Tag" :: Text)
-            ,"tag" .= tag
-            ,"variants" .= variants
-            ,"metadata" .= metadata
-            ]
-
 data MakeTupleOp = MakeTupleOp
  { tys :: [HugrType]
  } deriving (Eq, Show)
-
-instance JSONParent MakeTupleOp where
-  toJSONp (MakeTupleOp tys) parent
-   = object ["parent" .= parent
-            ,"op" .= ("MakeTuple" :: Text)
-            ,"tys" .= tys
-            ]
 
 data CustomOp = CustomOp
   { extension :: String
   , op_name :: String
   , signature_ :: FunctionType
   , args :: [TypeArg]
+  , metadata :: [(String, String)]
   } deriving (Eq, Show)
-
-instance JSONParent CustomOp where
-  toJSONp (CustomOp { .. }) parent = object ["parent" .= parent
-                                            ,"op" .= ("CustomOp" :: Text)
-                                            ,"description" .= ("" :: Text)
-                                            ,"extension" .= pack extension
-                                            ,"args" .= args
-                                            ,"op_name" .= pack op_name
-                                            ,"signature" .= signature_
-                                            ]
 
 -- In BRAT, we're not using the type parameter machinery of hugr for
 -- polymorphism, so calls can just take simple signatures.
@@ -424,24 +275,15 @@ data CallOp = CallOp
   { signature_ :: FunctionType
   } deriving (Eq, Show)
 
-instance JSONParent CallOp where
-  toJSONp (CallOp signature_) parent =
-    object ["parent" .= parent
-           ,"op" .= ("Call" :: Text)
-           ,"func_sig" .= PolyFuncType [] signature_
-           ,"type_args" .= ([] :: [TypeArg])
-           ,"instantiation" .= signature_
-           ]
-
 intOp :: String -> [HugrType] -> [HugrType] -> [TypeArg] -> CustomOp
-intOp opName ins outs = CustomOp "arithmetic.int_ops" opName (FunctionType ins outs ["arithmetic.int_ops"])
+intOp opName ins outs args = CustomOp "arithmetic.int_ops" opName (FunctionType ins outs ["arithmetic.int_ops"]) args []
 
 binaryIntOp :: String -> CustomOp
 binaryIntOp name
  = intOp name [hugrInt, hugrInt] [hugrInt] [TANat intWidth]
 
 floatOp :: String -> [HugrType] -> [HugrType] -> [TypeArg] -> CustomOp
-floatOp opName ins outs = CustomOp "arithmetic.float_ops" opName (FunctionType ins outs ["arithmetic.float_ops"])
+floatOp opName ins outs args = CustomOp "arithmetic.float_ops" opName (FunctionType ins outs ["arithmetic.float_ops"]) args []
 
 binaryFloatOp :: String -> CustomOp
 binaryFloatOp name = floatOp name [hugrFloat, hugrFloat] [hugrFloat] []
@@ -450,18 +292,12 @@ data CallIndirectOp = CallIndirectOp
   { signature_ :: FunctionType
   } deriving (Eq, Show)
 
-instance JSONParent CallIndirectOp where
-  toJSONp (CallIndirectOp signature_) parent = object ["parent" .= parent
-                                                      ,"signature" .= signature_
-                                                      ,"op" .= ("CallIndirect" :: Text)
-                                                      ]
-
 holeOp :: Int -> FunctionType -> CustomOp
 holeOp idx sig = CustomOp "BRAT" "Hole" sig
-                        [TANat idx, TAType (HTFunc (PolyFuncType [] sig))]
+                        [TANat idx, TAType (HTFunc (PolyFuncType [] sig))] []
 
 isHole :: HugrOp -> Maybe (Int, FunctionType)
-isHole (OpCustom (CustomOp "BRAT" "Hole" sig args)) =
+isHole (OpCustom (CustomOp "BRAT" "Hole" sig args _)) =
   let [TANat idx, _] = args in Just (idx, sig) -- crash rather than return false for bad args
 isHole _ = Nothing
 
@@ -479,7 +315,7 @@ substOp :: {- outerSig :: -}FunctionType
         -> {- innerSigs :: -}[FunctionType]{- length n -}
         -> CustomOp
 substOp outerSig innerSigs
-  = CustomOp "BRAT" "Substitute" sig [toArg outerSig, TASequence (toArg <$> innerSigs)]
+  = CustomOp "BRAT" "Substitute" sig [toArg outerSig, TASequence (toArg <$> innerSigs)] []
  where
   fnExts (FunctionType _ _ exts) = S.fromList exts
   combinedExts = S.toList $ foldr S.union (fnExts outerSig) (fnExts <$> innerSigs)
@@ -496,7 +332,7 @@ toSeq tys = TASequence (TAType <$> tys)
 partialOp :: FunctionType  -- Signature of the function that is partially evaluated
           -> Int  -- Number of arguments that are evaluated
           -> CustomOp
-partialOp funcSig numSupplied = CustomOp "BRAT" "Partial" sig args
+partialOp funcSig numSupplied = CustomOp "BRAT" "Partial" sig args []
  where
   sig :: FunctionType
   sig = FunctionType
@@ -513,35 +349,15 @@ data LoadConstantOp = LoadConstantOp
   { datatype :: HugrType
   } deriving (Eq, Show)
 
-instance JSONParent LoadConstantOp where
-  toJSONp (LoadConstantOp {..}) parent = object ["parent" .= parent
-                                                ,"op" .= ("LoadConstant" :: Text)
-                                                ,"datatype" .= datatype
-                                                ]
-
 data LoadFunctionOp = LoadFunctionOp
   { func_sig :: PolyFuncType
   , type_args :: [TypeArg]
   , signature :: FunctionType
   } deriving (Eq, Show)
 
-instance JSONParent LoadFunctionOp where
-  toJSONp (LoadFunctionOp {..}) parent = object ["parent" .= parent
-                                                ,"op" .= ("LoadFunction" :: Text)
-                                                ,"func_sig" .= func_sig
-                                                ,"type_args" .= type_args
-                                                ,"signature" .= signature
-                                                ]
-
 data NoopOp = NoopOp
   { ty :: HugrType
   } deriving (Eq, Show)
-
-instance JSONParent NoopOp where
-  toJSONp (NoopOp {..}) parent = object ["parent" .= parent
-                                        ,"op" .= ("Noop" :: Text)
-                                        ,"ty" .= ty
-                                        ]
 
 -- In the order they must be printed in - roots, inputs, outputs
 data HugrOp
@@ -569,35 +385,11 @@ addMetadata :: [(String, String)] -> HugrOp -> HugrOp
 addMetadata md (OpDFG (DFG { .. })) = OpDFG (DFG { metadata = metadata ++ md, .. })
 addMetadata md (OpCase (Case { .. })) = OpCase (Case { metadata = metadata ++ md, .. })
 addMetadata md (OpIn (InputNode { .. })) = OpIn (InputNode { metadata = metadata ++ md, .. })
+addMetadata md (OpOut (OutputNode { .. })) = OpOut (OutputNode { metadata = metadata ++ md, .. })
 addMetadata md (OpTag (TagOp { .. })) = OpTag (TagOp { metadata = metadata ++ md, .. })
 addMetadata md (OpDefn (FuncDefn { .. })) = OpDefn (FuncDefn { metadata = metadata ++ md, .. })
 addMetadata md (OpConditional (Conditional { .. })) = OpConditional (Conditional { metadata = metadata ++ md, .. })
+addMetadata md (OpCustom (CustomOp { .. })) = OpCustom (CustomOp { metadata = metadata ++ md, .. })
 addMetadata _ op = op
 
-instance JSONParent HugrOp where
-  toJSONp (OpMod op) parent = toJSONp op parent
-  toJSONp (OpDefn op) parent = toJSONp op parent
-  toJSONp (OpConst op) parent = toJSONp op parent
-  toJSONp (OpDFG op) parent = toJSONp op parent
-  toJSONp (OpIn op) parent = toJSONp op parent
-  toJSONp (OpOut op) parent = toJSONp op parent
-  toJSONp (OpCase op) parent = toJSONp op parent
-  toJSONp (OpConditional op) parent = toJSONp op parent
-  toJSONp (OpTag op) parent = toJSONp op parent
-  toJSONp (OpMakeTuple op) parent = toJSONp op parent
-  toJSONp (OpCustom op) parent = toJSONp op parent
-  toJSONp (OpCall op) parent = toJSONp op parent
-  toJSONp (OpCallIndirect op) parent = toJSONp op parent
-  toJSONp (OpLoadConstant op) parent = toJSONp op parent
-  toJSONp (OpLoadFunction op) parent = toJSONp op parent
-  toJSONp (OpNoop op) parent = toJSONp op parent
-
 data Hugr node = Hugr ([(node, HugrOp)], [(PortId node, PortId node)]) deriving (Eq, Show)
-
-instance ToJSON (Hugr Int) where
-  toJSON (Hugr (nodes, edges)) = object
-    ["version" .= ("v1" :: Text)
-    ,"nodes" .= [toJSONp op (toJSON parent) | (parent, op) <- nodes]
-    ,"edges" .= edges
-    ,"encoder" .= ("BRAT" :: Text)
-    ]
