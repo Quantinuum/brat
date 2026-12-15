@@ -773,7 +773,7 @@ convertOp hg (OpLoadFunction LoadFunctionOp
 toModelString :: Namespace -> String -> HugrGraph NodeId -> String
 toModelString ns fnName hg = M.printDoc (M.serialise (evalState (hugrToModel fnName hg) (State ns 0 Map.empty Map.empty)))
 
-magic = "HUGRiHJv(@"
+magic = "HUGRiHJv)@[]"
 
 toModelEnvelope :: Namespace -> String -> HugrGraph NodeId -> String
 toModelEnvelope ns fnName hg = magic ++ M.printDoc (M.serialise (evalState (hugrToModel fnName hg) (State ns 0 Map.empty Map.empty)))
