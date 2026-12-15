@@ -1,4 +1,4 @@
-import Test.Tasty  (testGroup)
+import Test.Tasty (testGroup)
 import Test.Tasty.Silver.Interactive (defaultMain)
 
 import Test.Abstractor
@@ -13,6 +13,7 @@ import Test.Search
 import Test.Substitution
 import Test.Syntax.Let
 import Test.TypeArith
+import Test.Validation
 
 import Brat.Checker.Monad
 import Brat.Checker.Types (IsSkolem(..))
@@ -59,13 +60,16 @@ coroT2 = do
 
 main = do
   failureTests  <- getFailureTests
-  examplesTests <- getExamplesTests
+  (outFiles, examplesTests) <- getExamplesTestsAndOutputFiles
+  validationTests <- mkValidationTests outFiles
   graphTests <- getGraphTests
   spliceTests <- getSpliceTests
   let coroTests = testGroup "coroutine"
        [testCase "coroT1" $ assertChecking coroT1
        ,testCase "coroT2" $ assertCheckingFail "Typechecking blocked on" coroT2
        ]
+  -- The default `consoleTestReporter` adds a hook giving a pattern to run with
+  -- `-p` to rerun skipped tests, which adds more noise
   defaultMain $ testGroup "All" [graphTests
                                 ,failureTests
                                 ,examplesTests
@@ -79,4 +83,5 @@ main = do
                                 ,typeArithTests
                                 ,coroTests
                                 ,spliceTests
+                                ,validationTests
                                 ]

@@ -69,8 +69,8 @@ instance Show CompilingHoles where
   show (CompilingHoles hs) = unlines $
     "Can't compile file with remaining holes": fmap (("  " ++) . show) hs
 
-compileToGraph :: [FilePath] -> String -> IO (Namespace, VMod)
-compileToGraph libDirs file = do
-  let (checkRoot, newRoot) = split "checking" root
+compileToGraph :: Namespace -> [FilePath] -> String -> IO (Namespace, VMod)
+compileToGraph ns libDirs file = do
+  let (checkRoot, newRoot) = split "checking" ns
   env <- runExceptT $ loadFilename checkRoot libDirs file
   (newRoot,) <$> eitherIO env

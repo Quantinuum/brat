@@ -1,6 +1,7 @@
 module Test.Failure (getFailureTests) where
 
 import Brat.Compiler (compileToGraph, CompilingHoles(..))
+import Brat.Naming (root)
 
 import Control.Exception
 import Data.Text (pack)
@@ -15,7 +16,7 @@ import Test.Util (expectFailForPaths)
 
 compileOrDie :: [FilePath] -> String -> IO ()
 compileOrDie libDirs file = do
-  (newRoot, (declEnv, holes, st, outerGraph, _)) <- compileToGraph libDirs file
+  (newRoot, (declEnv, holes, st, outerGraph, _)) <- compileToGraph root libDirs file
   case holes of
     [] -> putStrLn "OK and no holes."
     hs -> die (show (CompilingHoles hs))

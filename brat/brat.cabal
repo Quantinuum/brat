@@ -73,6 +73,7 @@ library
                        Brat.Checker.SolvePatterns,
                        Brat.Checker.Types,
                        Brat.Compile.Hugr,
+                       Brat.Compile.Model,
                        Brat.Constructors,
                        Brat.Constructors.Patterns,
                        Brat.Error,
@@ -92,6 +93,9 @@ library
                        Control.Monad.Freer,
                        Data.Hugr,
                        Data.HugrGraph,
+                       Data.Hugr.Extension,
+                       Data.Hugr.Extension.List,
+                       Data.Hugr.Model,
                        Hasochism,
                        Util
 
@@ -113,16 +117,11 @@ library
                        mtl,
                        HUnit,
                        containers,
-                       vector,
                        text,
-                       deepseq,
-                       array,
                        filepath,
                        directory,
                        utility-ht,
                        graphviz,
-                       aeson,
-                       bytestring,
                        transformers
 
 executable brat
@@ -132,17 +131,8 @@ executable brat
   hs-source-dirs:      app
   build-depends:       base < 5,
                        brat,
-                       megaparsec >= 9.0.0,
-                       filepath,
-                       mtl,
-                       containers,
                        text,
-                       optparse-applicative,
-                       bytestring,
-                       array,
-                       directory,
-                       utility-ht,
-                       graphviz
+                       optparse-applicative
 
 executable lsp-brat
   import:              ghc-perf, warning-flags
@@ -174,10 +164,10 @@ test-suite tests
                        Test.Substitution,
                        Test.Syntax.Let,
                        Test.TypeArith,
-                       Test.Util
+                       Test.Util,
+                       Test.Validation
 
-  build-depends:       aeson,
-                       base <5,
+  build-depends:       base <5,
                        brat,
                        tasty,
                        tasty-hunit,
@@ -193,4 +183,6 @@ test-suite tests
                        utility-ht,
                        partial-order,
                        bytestring,
-                       directory
+                       directory,
+                       process,
+                       ansi-terminal

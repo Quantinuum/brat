@@ -2,5 +2,5 @@ Error in test/golden/error/fanin-list.brat on line 2:
 f = { [\/] }
       ^^^^
 
-  Type error: Fanin ([\/]) only applies to Vec
+  Type error: Fanin ([\/]) only applies to Vec, not List(Bool)
 
