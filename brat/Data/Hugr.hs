@@ -255,6 +255,10 @@ data MakeTupleOp = MakeTupleOp
  { tys :: [HugrType]
  } deriving (Eq, Show)
 
+data UnpackTupleOp = UnpackTupleOp
+ { tys :: [HugrType]
+ } deriving (Eq, Show)
+
 data CustomOp = CustomOp
   { extension :: String
   , op_name :: String
@@ -373,6 +377,7 @@ data HugrOp
   | OpCase Case
   | OpTag TagOp
   | OpMakeTuple MakeTupleOp
+  | OpUnpackTuple UnpackTupleOp
   | OpCustom CustomOp
   | OpCall CallOp
   | OpCallIndirect CallIndirectOp

@@ -647,10 +647,23 @@ compilePrimTest parentId port@(_, ty@(HTSum (SU (UnitSum 2)))) (PrimCtorTest con
   constUnit :: NodeId -> [TypedPort] -> Compile [TypedPort]
   constUnit parentId [_] = makeRowTag "unit" parentId 1 (SoR [[ty], []]) []
 
---compilePrimTest parentId (_, HTUnit) (PrimCtorTest CNil CNil _ []) =
+-- This can only succeed, so we don't need to bother with a conditional!
+compilePrimTest parentId (_, HTUnit) (PrimCtorTest CNil CNil _ []) =
+  makeRowTag "right" parentId 1 (SoR [[HTUnit], []]) [] >>= assertOne
+-- I'm doing something stupid here, but haven't worked out how...
+compilePrimTest parentId (_, HTUnit) (PrimCtorTest CCons CCons _ _) =
+  makeRowTag "left" parentId 0 (SoR [[HTUnit], []]) [] >>= assertOne
+compilePrimTest parentId port@(_, tup@(HTTuple (hd:tls))) (PrimCtorTest CCons CCons _ _) = do
+  outs <- addNodeWithInputs "tuple::uncons" (parentId, OpUnpackTuple (UnpackTupleOp (hd:tls))) [port] (hd:tls)
+  case outs of
+    (hdWire:tlWires) -> do
+      tlTup <- assertOne =<< addNodeWithInputs "tuple::cons" (parentId, OpMakeTuple (MakeTupleOp tls)) tlWires [HTTuple tls]
+      makeRowTag "right" parentId 1 (SoR [[tup], [hd, HTTuple tls]]) [hdWire, tlTup] >>= assertOne
+
+
 --  makeRowTag "true" parentId 1 (SoR [[HTUnit]]) [] >>= assertOne
 
-compilePrimTest _parentId port@(_, HTUnit) (PrimCtorTest CNil CNil _ []) = pure port
+--compilePrimTest _parentId port@(_, HTUnit) (PrimCtorTest CNil CNil _ []) = pure port
 {-
                                                                                do
   let sig = FunctionType [HTUnit] [] []
@@ -724,14 +737,11 @@ constructorOp CVec CCons sig@(FunctionType [elemTy, _] _ _)
  = OpCustom (CustomOp "builtin" "Vec::cons" sig [TAType elemTy] [("source", "constructorOp")])
 constructorOp CVec CSnoc sig@(FunctionType [_, elemTy] _ _)
  = OpCustom (CustomOp "builtin" "Vec::snoc" sig [TAType elemTy] [("source", "constructorOp")])
--- TODO: Implement maketupel
-constructorOp CCons CCons _ft@(FunctionType _ins [_out] _) = undefined
-{-
-  let tupleContents = case ins of
-        [hd, HTTuple tl] -> hd:tl
-      sig = FunctionType ins out []
-  in OpCustom (CustomOp "builtin" "Tuple::cons" sig [TAType <$> tupleContents] []
--}
+-- TODO: N.B. We have planned to delete this constructor and replace it with an
+-- `Entuple` node in the BRAT graph that takes all of the elements at once,
+-- rather than make cons-lists piecemeal. Hence, the ineffiency here can be ignored.
+constructorOp CCons CCons sig@(FunctionType [hd,tl] [_out] _)
+ = OpCustom (CustomOp "builtin" "Tuple::cons" sig [TAType hd, TAType tl] [])
 -- OpMakeTuple (MakeTupleOp tupleContents)
 constructorOp CNil CNil (FunctionType {}) = OpMakeTuple (MakeTupleOp [])
 

@@ -170,6 +170,35 @@ convertSig (FunctionType { .. }) = M.Apply "core.fn" [inpTm, outTm]
   inpTm = M.List (M.Item . convertType <$> input)
   outTm = M.List (M.Item . convertType <$> output)
 
+-- Not associated with a node
+freshLink :: Model M.LinkName
+freshLink = ('%':) . show <$> freshName
+
+-- inputs and outputs
+makeRegion :: M.RegionKind -> FunctionType -> ([M.LinkName] -> [M.LinkName] -> Model [M.Node]) -> Model M.Region
+makeRegion kind sig@(FunctionType ins outs _) f = do
+ regionInputs <- traverse (\_ -> freshLink) ins
+ regionOutputs <- traverse (\_ -> freshLink) outs
+ childNodes <- f regionInputs regionOutputs
+ pure M.Region
+  { kind = kind
+  , sources = regionInputs
+  , targets = regionOutputs
+  , children = childNodes
+  , regionMetas = convertMeta [("source", "makeRegion")]
+  , regionSignature = Just (convertSig sig)
+  }
+
+makeUnit :: M.LinkName -> M.Node
+makeUnit out = M.Node
+  { op = M.Custom (M.Apply "prelude.MakeTuple" [M.List []])
+  , inputs = []
+  , outputs = [out]
+  , regions = []
+  , nodeMetas = []
+  , nodeSignature = Just (convertSig (FunctionType [] [HTUnit] []))
+  }
+
 -- TODO: Rewrite this so that we don't rely on HugrGraph internals
 hugrToModel :: String -> HugrGraph NodeId -> Model M.Package
 hugrToModel fnName hg@(HugrGraph { ..  }) =
@@ -480,33 +509,80 @@ convertNode hg nodeId = case getOp hg nodeId of
     _ -> error $ "Bad cons: Expected 1 type arg, got " ++ show args
 
   (OpCustom (CustomOp "builtin" "Vec::snoc" sig args meta)) -> case args of
-    [ty] -> do
+    [ty@(TAType ty')] -> do
       inputs <- nodeInputs hg nodeId
       outputs <- nodeOutputs hg nodeId
       case (inputs, outputs) of
-       ([tl, hd], [out]) -> do
-         zeroLink <- ('%':).show <$> freshName
-         eitherElem <- ('%':).show <$> freshName
-         let const0 = M.Node
-               { op = M.Custom (M.Apply "core.load_const" [convertType HTUSize, M.Literal (M.LitNat 0)])
-               , inputs = []
-               , outputs = [zeroLink]
-               , regions = []
-               , nodeMetas = []
-               , nodeSignature = Just (M.Apply "core.fn"
-                                       [M.List []
-                                       ,M.List [M.Item (M.Var "prelude.usize")]
-                                       ])
-               }
-             insert = customNode ListOp.Insert [ty] [tl, zeroLink, hd] [out, eitherElem]
-             region = M.Region
-               { kind = M.DFG
-               , sources = inputs
-               , targets = outputs
-               , children = [const0, insert]
-               , regionMetas = []
-               , regionSignature = Just (convertSig sig)
-               }
+       ([_tl, _hd], [_out]) -> do
+         zeroLink <- freshLink
+         eitherElem <- freshLink
+         region <- makeRegion M.DFG sig $ \[dfgInTl,dfgInHd] [dfgListOut] -> do
+           -- Constant 0 for the index to insert at
+           let const0 = M.Node
+                 { op = M.Custom (M.Apply "core.load_const" [convertType HTUSize, M.Literal (M.LitNat 0)])
+                 , inputs = []
+                 , outputs = [zeroLink]
+                 , regions = []
+                 , nodeMetas = []
+                 , nodeSignature = Just (M.Apply "core.fn"
+                                         [M.List []
+                                         ,M.List [M.Item (M.Var "prelude.usize")]
+                                         ])
+                 }
+               -- insert op
+               insert = customNode ListOp.Insert [ty] [dfgInTl, zeroLink, dfgInHd] [dfgListOut, eitherElem]
+
+           -- Insert a conditional here
+           panicCase0 <- makeRegion M.DFG (FunctionType [traceShowId ty'] [HTUnit] []) $ \ins [out] -> do
+            -- Need to make some consts for the panic
+            errMsg <- freshLink
+            errCode <- freshLink
+            err <- freshLink
+            pure $
+             [M.Node
+             { op = M.Custom (M.Apply "prelude.panic" [M.List [M.Item (convertType ty')], M.List [M.Item (convertType HTUnit)]])
+             , inputs = err:ins
+             , outputs = [out]
+             , regions = []
+             , nodeMetas = []
+             , nodeSignature = Just (convertSig (FunctionType [HTError, ty'] [HTUnit] []))
+             }
+             ,M.Node
+             { op = M.Custom (M.Apply "core.load_const" [convertType HTUSize, convertValue (HVUSize 0)])
+             , inputs = []
+             , outputs = [errCode]
+             , regions = []
+             , nodeMetas = []
+             , nodeSignature = Just (convertSig (FunctionType [] [HTUSize] []))
+             }
+             ,M.Node
+             { op = M.Custom (M.Apply "core.load_const" [convertType HTString, convertValue (HVString "impossible")])
+             , inputs = []
+             , outputs = [errMsg]
+             , regions = []
+             , nodeMetas = []
+             , nodeSignature = Just (convertSig (FunctionType [] [HTString] []))
+             }
+             ,M.Node
+             { op = M.Custom (M.Apply "prelude.MakeError" [])
+             , inputs = [errCode,errMsg]
+             , outputs = [err]
+             , regions = []
+             , nodeMetas = []
+             , nodeSignature = Just (convertSig (FunctionType [HTUSize,HTString] [HTError] []))
+             }
+             ]
+           noopCase1 <- makeRegion M.DFG (FunctionType [] [HTUnit] []) $ \[] [out] ->
+                 pure [makeUnit out]
+           let cond = M.Node
+                 { op = M.Conditional
+                 , inputs = [eitherElem]
+                 , outputs = []
+                 , regions = [panicCase0, noopCase1]
+                 , nodeMetas = []
+                 , nodeSignature = Just (convertSig (FunctionType [HTEither [ty'] []] [HTUnit] []))
+                 }
+           pure [const0, insert, cond]
 
          pure (Just (M.Node
            { op = M.Dfg
@@ -519,14 +595,74 @@ convertNode hg nodeId = case getOp hg nodeId of
        _ -> error "Confusing number of inputs/outputs"
     _ -> error "Bad args to snoc"
 
-  (OpCustom (CustomOp "builtin" "Tuple::cons" _sig args _)) -> case args of
-    [ty] -> do
+  (OpCustom (CustomOp "builtin" "Tuple::cons" sig args meta)) -> case args of
+    [TAType hdTy, TAType HTUnit] -> nodeInputs hg nodeId >>= \case
+      [hd,_tl] -> do
+        outputs <- nodeOutputs hg nodeId
+        pure (Just (M.Node
+             { op = M.Custom (M.Apply "prelude.MakeTuple" [M.List [M.Item (convertType hdTy)]])
+             , inputs = [hd]
+             , outputs = outputs
+             , regions = []
+             , nodeMetas = []
+             , nodeSignature = Just (convertSig (FunctionType [hdTy] [HTTuple [hdTy]] []))
+             }))
+    [TAType hd, (TAType tl@(HTTuple _))] ->
       nodeInputs hg nodeId >>= \case
-       [hd, tl] -> do
-         outWires <- nodeOutputs hg nodeId
-         pure . Just $ customNode ListOp.Push [ty] [tl,hd] outWires
+       [_hd, _tl] -> do
+         inputs <- nodeInputs hg nodeId
+         outputs <- nodeOutputs hg nodeId
+         dfgInHd <- freshLink
+         dfgInTl <- freshLink
+         dfgOut <- freshLink
+         let tailTypes = elemTypes tl
+         middleWires <- traverse (\_ -> freshLink) tailTypes
+
+         let untuple = M.Node
+              { op = M.Custom (M.Apply "prelude.UnpackTuple" [M.List [M.Item (convertType ty)
+                                                                     | ty <- tailTypes]])
+              , inputs = [dfgInTl]
+              , outputs = middleWires
+              , regions = []
+              , nodeMetas = []
+              , nodeSignature = Just (convertSig (FunctionType [tl] tailTypes []))
+              }
+
+         let retuple = M.Node
+              { op = M.Custom (M.Apply "prelude.MakeTuple" [M.List [M.Item (convertType ty)
+                                                                   |ty <- hd:tailTypes]])
+              , inputs = dfgInHd:middleWires
+              , outputs = [dfgOut]
+              , regions = []
+              , nodeMetas = []
+              , nodeSignature = Just (convertSig (FunctionType (hd:tailTypes) [(HTTuple (hd:tailTypes))] []))
+              }
+
+         let dfgRegion = M.Region
+              { kind = M.DFG
+              , sources = [dfgInHd, dfgInTl]
+              , targets = [dfgOut]
+              , children = [untuple,retuple]
+              , regionMetas = []
+              , regionSignature = Just (convertSig sig)
+              }
+
+         pure (Just (M.Node
+              { op = M.Dfg
+              , inputs = inputs
+              , outputs = outputs
+              , regions = [dfgRegion]
+              , nodeMetas = convertMeta (("btw","Tuple::cons (nasty case)"):meta)
+              , nodeSignature = Just (convertSig sig)
+              }))
        _ -> error "Bad cons: Expected 2 inputs"
     _ -> error $ "Bad cons: Expected 1 type arg, got " ++ show args
+   where
+    elemTypes :: HugrType -> [HugrType]
+    elemTypes (HTTuple []) = []
+    elemTypes (HTTuple [x]) = [x]
+    elemTypes (HTTuple [hd,tl@(HTTuple _)]) = hd : elemTypes tl
+    elemTypes x = error $ "elemTypes " ++ show x
 
 {-
   (OpCustom (CustomOp "builtin" "uncons" _sig args)) -> case args of
@@ -609,6 +745,18 @@ convertNode hg nodeId = case getOp hg nodeId of
      , regions = []
      , nodeMetas = []
      , nodeSignature = Just (convertSig (FunctionType tys [HTTuple tys] []))
+     }))
+
+  (OpUnpackTuple (UnpackTupleOp tys)) -> do
+    inputs <- nodeInputs hg nodeId
+    outputs <- nodeOutputs hg nodeId
+    pure (Just (M.Node
+     { op = M.Custom (M.Apply "prelude.UnpackTuple" [M.List [M.Item (convertType ty) | ty <- tys]])
+     , inputs = inputs
+     , outputs = outputs
+     , regions = []
+     , nodeMetas = []
+     , nodeSignature = Just (convertSig (FunctionType [HTTuple tys] tys []))
      }))
 
 
