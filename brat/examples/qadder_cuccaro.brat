@@ -58,24 +58,24 @@ majs(n :: #) -> { c_inp :: Qubit, B :: Vec(Qubit, n), A :: Vec(Qubit, n)
                -o U :: Vec(Qubit, n), M :: Vec(Qubit, n), c_out :: Qubit }
 majs(0) = { q, [], [] => [], [], q }
 majs(succ(l)) = {
-  |, uncons(!), uncons(!);
+  |, uncons, uncons;
   |, |,    %   ,|;
   (  maj  ), |, |;
   |, |, (  majs );
   |,  %,     |, |;
-  recons(!),recons(!),|
+  recons,recons,|
 }
 
 umas(n :: #) -> { Vec(Qubit, n), Vec(Qubit, n), carry :: Qubit
                -o Qubit, Vec(Qubit, n), Vec(Qubit, n) }
 umas(0) = { [], [], q => q, [], [] }
 umas(succ(_)) = {
-  uncons(!), uncons(!), |;
+  uncons, uncons, |;
   |,    %,    |,  |;
   |, |  ,(  umas  );
   (   uma   ), |, |;
   |, |,   ( % ),  |;
-  |, recons(!), recons(!)
+  |, recons, recons
 }
 
 -- The same as adder2, but diagrammatic instead of using lets
@@ -83,15 +83,15 @@ adder(n :: #) -> { anc :: Money, A :: Vec(Qubit, n), B :: Vec(Qubit, n), carry :
                 -o anc :: Money, A :: Vec(Qubit, n), S :: Vec(Qubit, n), carry :: Qubit }
 adder(_) = {
   fresh, %,   |;
-  (  majs(!)  ), |;
+  (  majs  ), |;
   |, |,  ( CX );
-  (   umas(!) ), |;
+  (   umas ), |;
   discard, %, |
 }
 
 unzip(n :: #) -> { Vec([Money, Bit], n) -o money :: Vec(Money, n), Vec(Bit, n) }
 unzip(0) = { [] => [], [] }
-unzip(succ(_)) = { [m, b] ,- mbs => let ms, bs = unzip(!)(mbs) in m ,- ms, b ,- bs }
+unzip(succ(_)) = { [m, b] ,- mbs => let ms, bs = unzip(mbs) in m ,- ms, b ,- bs }
 
 zip1 :: { Money, Bit -o [Money, Bit] }
 zip1 = { m , b => [m,b] }
@@ -122,7 +122,7 @@ discardN(succ(_)) = { q ,- qs => let m, _ = measure(q) in m ,- discardN(!)(qs) }
 
 measureN(n :: #) -> { Vec(Qubit, n) -o Vec([Money, Bit], n) }
 measureN(0) = { [] => [] }
-measureN(succ(_)) = { x ,- xs => let m, b = measure(x) in [m,b] ,- measureN(!)(xs) }
+measureN(succ(_)) = { x ,- xs => let m, b = measure(x) in [m,b] ,- measureN(xs) }
 
 vecQ1(Qubit) -o Vec(Qubit, 1)
 vecQ1(q) = [q]
@@ -137,17 +137,17 @@ qtup(Qubit) -o [Money, Bit]
 qtup(q) = let m, b = measure(q) in [m, b]
 
 --!exec-hugr
-go1(Vec(Money, 4))
- -o Vec(Money, 4), Bit, Bit
-go1([a,b,c,d]) =
-  a,b,c,d |>
-  |, fresh, fresh, fresh;
-  |, vecQ1, vecQ1, |;
-  adder(!);
-  |, cevQ1, cevQ1, |;
-  |, discard, measure, measure;
-  |, |, |, %, |;
-  (a,b,c,d => [a,b,c,d]), |, |
+--go1(Vec(Money, 4))
+-- -o Vec(Money, 4), Bit, Bit
+--go1([a,b,c,d]) =
+--  a,b,c,d |>
+--  |, fresh, fresh, fresh;
+--  |, vecQ1, vecQ1, |;
+--  adder(!);
+--  |, cevQ1, cevQ1, |;
+--  |, discard, measure, measure;
+--  |, |, |, %, |;
+--  (a,b,c,d => [a,b,c,d]), |, |
 
 -- go1(Vec(Money, 4))
 --  -o Vec(Money, 4), Bit, Bit
@@ -162,14 +162,31 @@ go1([a,b,c,d]) =
 --   [\/], |, |
 -- }
 
+prep(n :: #, Vec(Bool, n)) -> { Vec(Money, n) -o Vec(Qubit, n) }
+prep(_, []) = { [] => [] }
+prep(_, false ,- bs) = { m ,- ms => fresh(m) ,- prep(!, bs)(ms) }
+prep(_, true ,- bs) = { m ,- ms => fresh(m) ,- prep(!, bs)(ms) }
+
+--!exec-hugr
+go1(Money, Vec(Money, 1), Vec(Money, 1), Money)
+ -o Money, Vec(Money, 1), Vec(Money, 1), Money, Vec(Bit, 2)
+go1 = {
+  |, prep(!, [true]), prep(!, [true]), fresh;
+  adder;
+  |, discardN, measureN, measure;
+  |, |, unzip, |, |;
+  |, |, |, %, |;
+  |, |, |, |, resnoc
+}
+
 --!exec-hugr
 go3(Money, Vec(Money, 3), Vec(Money, 3), Money)
  -o Money, Vec(Money, 3), Vec(Money, 3), Money, Vec(Bit, 4)
 go3 = {
-  |, fresh3, fresh3, fresh;
-  adder(!);
-  |, discardN(3), measureN(3), measure;
-  |, |, unzip(!), |, |;
+  |, prep(!, [false, true, true]), prep(!, [true, true, false]), fresh;
+  adder;
+  |, discardN, measureN, measure;
+  |, |, unzip, |, |;
   |, |, |, %, |;
-  |, |, |, |, resnoc(!)
+  |, |, |, |, resnoc
 }
