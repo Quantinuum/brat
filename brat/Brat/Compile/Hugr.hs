@@ -34,7 +34,7 @@ import Data.HugrGraph (HugrGraph(..), NodeId, registerNoOutputs)
 import qualified Data.HugrGraph as H
 import Hasochism
 
-import Control.Monad (unless, when)
+import Control.Monad (unless)
 import Control.Monad.Reader
 import Control.Monad.State
 import Data.Bifunctor (second)
