@@ -253,7 +253,7 @@ showFileContext contents fc = let
     replicate start ' ' ++ replicate (end - start) '^'
 
 
-eitherIO :: Either SrcErr a -> IO a
+eitherIO :: Show e => Either e a -> IO a
 eitherIO (Left e) = die (show e)
 eitherIO (Right a) = pure a
 

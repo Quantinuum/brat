@@ -30,7 +30,7 @@ import Util (zipSameLength)
 type GraphInfo = (Graph, Store, Namespace, CaptureSets)
 
 interpretGraph :: (Namespace, VMod) -> String -> Either T.Text (HG.HugrGraph HG.NodeId)
-interpretGraph (root, (declEnv, _, st, outerGraph, capSets)) runFunc = do
+interpretGraph (root, (declEnv, _, st, outerGraph, capSets, _)) runFunc = do
     let venv = M.map fst declEnv
     --print (show outerGraph)
     let outPorts = [op | (NamedPort op _, _ty) <- venv M.! plain runFunc]

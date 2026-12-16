@@ -16,8 +16,9 @@ data Options = Opt {
   file    :: String,
   libs    :: String,
   raw     :: Bool,
-  runFunc :: String
-}
+  runFunc :: String,
+  debugChecking :: Bool
+ }
 
 astFlag = switch (long "ast" <> help "Print desugared BRAT syntax tree")
 
@@ -29,8 +30,10 @@ libOption = strOption (long "lib" <> value "" <> help "Look in extra directories
 
 runFuncOption = strOption (long "run" <> value "" <> help "Run function with interpreter (must take no arguments)")
 
+debugCheckingFlag = switch (long "debug-checking" <> short 'd')
+
 opts :: Parser Options
-opts = Opt <$> astFlag <*> dotOption <*> strArgument (metavar "FILE") <*> libOption <*> rawFlag <*> runFuncOption
+opts = Opt <$> astFlag <*> dotOption <*> strArgument (metavar "FILE") <*> libOption <*> rawFlag <*> runFuncOption <*> debugCheckingFlag
 
 -- Parse a list of library directories delimited by a semicolon
 parseLibs :: String -> [String]
@@ -45,9 +48,10 @@ main = do
   when (ast || raw) $ printAST raw ast file
   let libDirs = parseLibs libs
   when (dot /= "") $ writeDot libDirs file dot
-  if runFunc == "" then printDeclsHoles libDirs file
+  let compileFlags = if debugChecking then Debug else NotDebug
+  if runFunc == "" then printDeclsHoles compileFlags libDirs file
   else do
-    nsmod <- compileToGraph libDirs file
+    nsmod <- compileToGraph compileFlags libDirs file
     let result = interpretGraph nsmod runFunc
     case result of
       Right hugr -> BS.putStr (toJson hugr)

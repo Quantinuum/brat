@@ -3,6 +3,7 @@ module Brat.Compiler (printAST
                      ,writeDot
                      ,compileToGraph
                      ,CompilingHoles(..)
+                     ,CompileFlags(..)
                      ) where
 
 import Brat.Checker.Types (TypedHole)
@@ -17,11 +18,15 @@ import Control.Monad (forM_, when)
 import Control.Monad.Except
 import Data.List (intercalate)
 import qualified Data.Map as M
+import System.Exit (die)
 
-printDeclsHoles :: [FilePath] -> String -> IO ()
-printDeclsHoles libDirs file = do
+printDeclsHoles :: CompileFlags -> [FilePath] -> String -> IO ()
+printDeclsHoles flags libDirs file = do
   env <- runExceptT $ loadFilename root libDirs file
-  (declEnv, holes, _, _, _) <- eitherIO env
+  (declEnv, holes, _, _, _, dbCtx) <- eitherIO env
+  case flags of
+    Debug -> print dbCtx
+    _ -> pure ()
   putStrLn "Decls:"
   forM_ (M.toList declEnv) $ \(name, (src_tys, _vdecl)) ->
     putStrLn $ show name ++ " :: " ++ intercalate ", " (map (show . snd) src_tys)
@@ -55,7 +60,7 @@ printAST printRaw printAST file = do
 writeDot :: [FilePath] -> String -> String -> IO ()
 writeDot libDirs file out = do
   env <- runExceptT $ loadFilename root libDirs file
-  (_, _, _, graph, cs) <- eitherIO env
+  (_, _, _, graph, cs, _) <- eitherIO env
   writeFile out (toDotString graph cs)
 {-
  where
@@ -69,8 +74,18 @@ instance Show CompilingHoles where
   show (CompilingHoles hs) = unlines $
     "Can't compile file with remaining holes": fmap (("  " ++) . show) hs
 
-compileToGraph :: [FilePath] -> String -> IO (Namespace, VMod)
-compileToGraph libDirs file = do
+data CompileFlags = Debug | NotDebug
+
+compileToGraph :: CompileFlags -> [FilePath] -> String -> IO (Namespace, VMod)
+compileToGraph flags libDirs file = do
   let (checkRoot, newRoot) = split "checking" root
   env <- runExceptT $ loadFilename checkRoot libDirs file
-  (newRoot,) <$> eitherIO env
+  case env of
+    Left (dbCtx, err) -> case flags of
+      Debug -> die (unlines [show err,"----------------------------------------",show dbCtx])
+      NotDebug -> die (show err)
+    Right env@(_, _, _, _, _, dbgCtx) -> do
+      case flags of
+        Debug -> print dbgCtx
+        NotDebug -> pure ()
+      pure (newRoot,env)
