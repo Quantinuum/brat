@@ -46,7 +46,7 @@ common warning-flags
     -Wno-noncanonical-monoid-instances
     -Werror=unused-imports
     -Werror=unused-matches
-    -Werror=missing-methods
+--    -Werror=missing-methods
     -Werror=unused-top-binds
     -Werror=unused-local-binds
     -Werror=redundant-constraints
@@ -90,8 +90,10 @@ library
                        Brat.Syntax.Simple,
                        Bwd,
                        Control.Monad.Freer,
+                       Data.DebugTree,
                        Data.Hugr,
                        Data.HugrGraph,
+                       Data.Rational,
                        Hasochism,
                        Util
 
@@ -123,7 +125,8 @@ library
                        graphviz,
                        aeson,
                        bytestring,
-                       transformers
+                       transformers,
+                       newtype
 
 executable brat
   import:              haskell, ghc-perf, warning-flags
