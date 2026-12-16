@@ -48,6 +48,7 @@ import Brat.Syntax.Port (ToEnd, toEnd)
 import Brat.Syntax.Simple
 import Brat.Syntax.Value
 import Bwd
+import Data.DebugTree
 import Hasochism
 import Util (zipSameLength)
 
@@ -182,7 +183,7 @@ check :: (CheckConstraints m k
                   ,ChkConnectors m d k)
 check (WC fc tm) conn = do
   trackM ("Beginning check of " ++ show tm)
-  x <- localFC fc (check' tm conn)
+  x <- subordinate ("check " ++ show tm) $ localFC fc (check' tm conn)
   trackM ("End check of " ++ show tm)
   pure x
 
@@ -1258,10 +1259,10 @@ abstractEndz :: DeBruijn v => Stack Z End n -> v Z -> v n
 abstractEndz ez = changeVar (ParToInx (AddZ (stackLen ez)) ez)
 
 runChecking :: VEnv
-    -> Store
-    -> Namespace
-    -> Checking a
-    -> Either Error (a, ([TypedHole], Store, Graph, CaptureSets))
+            -> Store
+            -> Namespace
+            -> Checking a
+            -> (DebugZipper Header, Either Error (a, ([TypedHole], Store, Graph, CaptureSets)))
 runChecking ve initStore ns = runWithGraph ve initStore ns mempty
 
 runWithGraph :: VEnv
@@ -1269,8 +1270,8 @@ runWithGraph :: VEnv
                -> Namespace
                -> Graph
                -> Checking a
-               -> Either Error (a, ([TypedHole], Store, Graph, CaptureSets))
-runWithGraph ve initStore ns g m = do
+               -> (DebugZipper Header, Either Error (a, ([TypedHole], Store, Graph, CaptureSets)))
+runWithGraph ve initStore ns g m =
   let ctx = Ctx { globalVEnv = ve
                 , store = initStore
                 -- TODO: fill with default constructors
@@ -1282,19 +1283,21 @@ runWithGraph ve initStore ns g m = do
                 , dynamicSet = M.empty
                 , captureSets = M.empty
                 , graph = g
+                , debugCtx = (B0, DT "root" B0 [])
                 }
-  (a, ctx, holes) <- handler (localNS ns m) ctx
-  let tyMap = typeMap $ store ctx
-  -- If the `hopes` set has any remaining holes with kind Nat, we need to abort.
-  -- Even though we didn't need them for typechecking problems, our runtime
-  -- behaviour depends on the values of the holes, which we can't account for.
-  case M.toList $ M.filterWithKey (\e _ -> isNatKinded tyMap e) (dynamicSet ctx) of
-    [] -> pure (a, (holes, store ctx, graph ctx, captureSets ctx))
-    -- Just use the FC of the first hole while we don't have the capacity to
-    -- show multiple error locations
-    hs@((_,fc):_) -> Left $ Err (Just fc) (RemainingNatHopes (show . fst <$> hs))
+  in case handler (localNS ns m) ctx of
+      (_, Right (a, ctx, holes)) -> (debugCtx ctx,) $ do
+       let tyMap = typeMap $ store ctx
+       -- If the `hopes` set has any remaining holes with kind Nat, we need to abort.
+       -- Even though we didn't need them for typechecking problems, our runtime
+       -- behaviour depends on the values of the holes, which we can't account for.
+       case M.toList $ M.filterWithKey (\e _ -> isNatKinded tyMap e) (dynamicSet ctx) of
+         [] -> Right (a, (holes, store ctx, graph ctx, captureSets ctx))
+         -- Just use the FC of the first hole while we don't have the capacity to
+         -- show multiple error locations
+         hs@((_,fc):_) -> Left $ Err (Just fc) (RemainingNatHopes (show . fst <$> hs))
+      (dbCtx, Left err) -> (dbCtx, Left err)
  where
   isNatKinded tyMap e = case tyMap M.! InEnd e of
     (EndType Braty (Left Nat), _) -> True
     _ -> False
-

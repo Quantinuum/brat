@@ -122,7 +122,7 @@ filePrefix :: [String] -> Name -> Maybe Name
 filePrefix prefixes (MkName (("checking",_):_filename:ns)) =
   hasPrefix ("globals" : prefixes) (MkName ns)
 
-runCheckingInCompile :: Free CheckingSig t -> Compile t
+runCheckingInCompile :: Free desc CheckingSig t -> Compile t
 runCheckingInCompile (Ret t) = pure t
 runCheckingInCompile (Req (ELup e) k) = do
   emap <- gets (valueMap . store)
@@ -597,7 +597,7 @@ compileKernel (nsp, store, g@(ns, _)) desc name = (hgr, holelist) where
 
   (hInTys, hOutTys) = runLocalChecking (evalCTy S0 Kerny cty <&> (\(ss :->> ts) -> (compileRo ss, compileRo ts)))
 
-  runLocalChecking :: Free CheckingSig t -> t
+  runLocalChecking :: Free desc CheckingSig t -> t
   runLocalChecking (Ret t) = t
   runLocalChecking (Req (ELup e) k) = runLocalChecking (k (M.lookup e (valueMap store)))
   runLocalChecking (Req _ _) = error "Compile monad found a command it can't handle"

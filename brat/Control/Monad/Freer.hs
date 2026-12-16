@@ -40,14 +40,14 @@ instance Semigroup Stuck where
 instance Monoid Stuck where
   mempty = AwaitingAny S.empty
 
-data Free (sig :: Type -> Type) (v :: Type) where
-  Ret :: v -> Free sig v
-  Req ::  sig t -> (t -> Free sig v) -> Free sig v
-  Define :: String -> End -> Val Z -> (News -> Free sig v) -> Free sig v
-  Yield :: Stuck -> (News -> Free sig v) -> Free sig v
-  Fork :: String -> Free sig () -> Free sig v -> Free sig v
+data Free (desc :: Type) (sig :: Type -> Type) (v :: Type) where
+  Ret :: v -> Free desc sig v
+  Req ::  sig t -> (t -> Free desc sig v) -> Free desc sig v
+  Define :: String -> End -> Val Z -> (News -> Free desc sig v) -> Free desc sig v
+  Yield :: Stuck -> (News -> Free desc sig v) -> Free desc sig v
+  Fork :: desc -> Free desc sig () -> Free desc sig v -> Free desc sig v
 
-instance Functor (Free sig) where
+instance Functor (Free desc sig) where
   fmap f (Ret v) = Ret (f v)
   fmap f (Req sig k) = Req sig (fmap f . k)
   fmap f (Define lbl e v k) = Define lbl e v (fmap f . k)
@@ -64,14 +64,14 @@ instance NewsWatcher Stuck where
 instance NewsWatcher (News -> t) where
   f /// n = f . (n <>)
 
-instance NewsWatcher (Free sig v) where
+instance NewsWatcher (Free desc sig v) where
   Ret v /// _ = Ret v
   Req sig k /// n = Req sig $ \v -> k v /// n
   Define lbl e v k /// n = Define lbl e v (k /// n)
   Yield st k /// n = Yield (st /// n) (k /// n)
   Fork d par c /// n = Fork d (par /// n) (c /// n)
 
-instance Applicative (Free sig) where
+instance Applicative (Free desc sig) where
   pure = Ret
 
   -- Left biased scheduling of commands:
@@ -95,7 +95,7 @@ instance Applicative (Free sig) where
     \n -> (y1 /// n) <*> (y2 /// n)
   y <*> Define lbl e v k = Define lbl e v $ \n -> (y /// n) <*> k n
 
-instance Monad (Free sig) where
+instance Monad (Free desc sig) where
   Ret v >>= k = k v
   Req r j >>= k = Req r (j >=> k)
   Define lbl e v k1 >>= k2 = Define lbl e v (k1 >=> k2)
@@ -104,5 +104,5 @@ instance Monad (Free sig) where
   -- Yield st k1 >>= k2 = Yield st (\n -> (k1 n) >>= k2)
   Fork d par k1 >>= k2 = Fork d par (k1 >>= k2)
 
-req :: sig t -> Free sig t
+req :: sig t -> Free desc sig t
 req s = Req s Ret
