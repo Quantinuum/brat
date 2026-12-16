@@ -75,8 +75,8 @@ hole = label "hole" $ matchTok $ \case
   Hole h -> Just h
   _ -> Nothing
 
-simpleName :: Parser (WC String)
-simpleName = matchTok $ \case
+ident :: Parser (WC String)
+ident = matchTok $ \case
   Ident str -> Just str
   _ -> Nothing
 
@@ -120,7 +120,7 @@ var :: Parser (WC Flat)
 var = fmap FVar <$> qualName
 
 port :: Parser (WC String)
-port = simpleName
+port = ident
 
 comma :: Parser (WC Flat -> WC Flat -> WC Flat)
 comma = fmap unWC . matchTok $ \case
@@ -205,7 +205,7 @@ abstractor = do ps <- many (try portPull)
     <|> try (fmap Lit <$> simpleTerm)
     <|> try constructorsWithArgs
     <|> try nullaryConstructors
-    <|> (fmap Bind <$> simpleName)
+    <|> (fmap Bind <$> ident)
     <|> inBrackets Paren bigPat
    where
     nullaryConstructor c = do
@@ -416,7 +416,7 @@ atomExpr = simpleExpr <|> inBracketsFC Paren (unWC <$> expr)
 pHope :: Parser (WC Flat)
 pHope = do
   WC bangFC () <- matchFC Bang
-  maybeWCName <- optional simpleName
+  maybeWCName <- optional ident
   pure (maybe (WC bangFC (FHope "")) (\(WC identFC ident) -> WC (spanFC bangFC identFC) (FHope ident)) maybeWCName)
 
 {- Infix operator precedence table (See Brat.Syntax.Common.Precedence)
@@ -592,8 +592,9 @@ fanin = inBracketsFC Square (FFanIn <$ match Backslash <* match Slash)
 
 decl :: Parser FDecl
 decl = do
-      (fc, nm, ty, body) <- do
-        WC startFC nm <- simpleName
+      (fc, pragmas, nm, ty, body) <- do
+        maybePragma <- optional pragma
+        WC startFC nm <- ident
         WC _ ty <- declSignature
         let allow_clauses = case ty of
                                  [Named _ (WC _ (Right t))] -> is_fun_ty t
@@ -602,15 +603,24 @@ decl = do
         WC endFC body <- if allow_clauses
                          then declClauses nm <|> declNounBody nm
                          else declNounBody nm
-        pure (spanFC startFC endFC, nm, ty, body)
+        pure (spanFC startFC endFC, maybe [] (:[]) maybePragma, nm, ty, body)
       pure $ FuncDecl
         { fnName = nm
         , fnLoc  = fc
         , fnSig  = ty
         , fnBody = body
         , fnLocality = Local
+        , fnPragmas = pragmas
         }
     where
+      pragma :: Parser Pragma
+      pragma = Instrument <$
+               match Bang <*
+               match Hash <*
+               match Lexer.Dollar <*
+               match PortColon <*
+               ident
+
       is_fun_ty :: Flat -> Bool
       is_fun_ty (FFn _) = True
       is_fun_ty (FKernel _) = True
@@ -708,7 +718,7 @@ pimport = do
   alias :: Parser (Maybe (WC String))
   alias = optional (matchString "as") >>= \case
      Nothing -> pure Nothing
-     Just _ -> Just <$> simpleName
+     Just _ -> Just <$> ident
 
   selection :: Parser ImportSelection
   selection = optional (try $ matchString "hiding") >>= \case
@@ -718,7 +728,7 @@ pimport = do
        Just ss -> pure (ImportPartial ss)
 
   list :: Parser [WC String]
-  list = inBrackets Paren $ ((:[]) <$> simpleName) `chainl1` try (match Comma $> (++))
+  list = inBrackets Paren $ ((:[]) <$> ident) `chainl1` try (match Comma $> (++))
 
 pstmt :: Parser FEnv
 pstmt = ((comment <?> "comment")                 <&> \_ -> ([] , []))
@@ -734,7 +744,7 @@ pstmt = ((comment <?> "comment")                 <&> \_ -> ([] , []))
   aliasContents = do
     WC startFC () <- matchFC (K KType)
     WC _ alias <- qualName
-    args <- option [] $ inBrackets Paren $ (unWC <$> simpleName) `sepBy` match Comma
+    args <- option [] $ inBrackets Paren $ (unWC <$> ident) `sepBy` match Comma
 {- future stuff
     args <- option [] $ inBrackets Paren $ (`sepBy` (match Comma)) $ do
       port <- port
@@ -754,7 +764,7 @@ pstmt = ((comment <?> "comment")                 <&> \_ -> ([] , []))
   extDecl = do (fc, fnName, ty, symbol) <- do
                   WC startFC () <- matchFC (K KExt)
                   symbol <- unWC <$> string
-                  fnName <- unWC <$> simpleName
+                  fnName <- unWC <$> ident
                   WC tyFC ty <- declSignature
                   -- When external ops are used, we expect it to be in the form:
                   -- extension.op for the hugr extension used and the op name
@@ -769,6 +779,7 @@ pstmt = ((comment <?> "comment")                 <&> \_ -> ([] , []))
                  , fnBody = FUndefined
                  , fnLoc = fc
                  , fnLocality = Extern symbol
+                 , fnPragmas = []
                  }
 
 declSignature :: Parser (WC [FlatIO])

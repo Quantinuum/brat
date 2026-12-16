@@ -235,6 +235,7 @@ elabFunDecl d = do
     , fnSig = fmap unWC <$> sig -- sus
     , fnBody = rc
     , fnLocality = fnLocality d
+    , fnPragmas = fnPragmas d
     }
 
 elabAlias :: FAlias -> Either Error RawAlias

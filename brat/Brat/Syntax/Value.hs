@@ -43,7 +43,7 @@ instance MODEY Brat => Show VDecl where
    where
     aux :: FuncDecl (Some (Ro Brat Z)) body -> FuncDecl String body
     aux (FuncDecl { .. }) = case fnSig of
-      Some sig -> FuncDecl { fnName = fnName, fnSig = show sig, fnBody = fnBody, fnLoc = fnLoc, fnLocality = fnLocality }
+      Some sig -> FuncDecl { fnSig = show sig, .. }
 
 ------------------------------------ Variable Indices ------------------------------------
 -- Well scoped de Bruijn indices

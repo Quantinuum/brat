@@ -4,7 +4,7 @@ module Brat.Syntax.FuncDecl where
 
 import Brat.FC (FC, WC)
 import Brat.Syntax.Abstractor (Abstractor)
-import Brat.Syntax.Common (Dir(..), Kind(..))
+import Brat.Syntax.Common (Dir(..), Kind(..), Pragma(..))
 
 import Data.Kind (Type)
 import Data.List.NonEmpty (NonEmpty)
@@ -17,6 +17,7 @@ data FuncDecl (io :: Type) (body :: Type) = FuncDecl
   , fnBody :: body
   , fnLoc  :: FC
   , fnLocality :: Locality
+  , fnPragmas :: [Pragma]
   }
 
 deriving instance
