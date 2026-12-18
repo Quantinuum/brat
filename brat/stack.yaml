@@ -1,5 +1,5 @@
 resolver: "lts-24.66"
-compiler: "ghc-9.10.3"
+compiler: "ghc-9.12.2"
 system-ghc: True
 
 packages:
@@ -7,8 +7,19 @@ packages:
 
 extra-deps:
 - partial-order-0.2.0.0@sha256:a0d6ddc9ebcfa965a5cbcff1d06d46a79d44ea5a0335c583c2a51bcb41334487
+# These added when switching to GHC 9.12.2 as they were removed after being present in 9.10.3:
+# TODO When an LTS resolver supporting 9.12.2 is available, we may be able to remove them:
+- Cabal-3.16.1.0@sha256:6d7ee02dc18c7485d597d131356cee25b3b95778746f39b73bca1d2d44b12e11,14028
+- Cabal-syntax-3.16.1.0@sha256:17cf54d07d7aa65ea24ba4045912b8a8af065f10e429fd1811d43810b313c504,7778
+- directory-1.3.11.1
+- process-1.6.30.0@sha256:b74eed77eb3237c4ab6a39f08bcce4712b4486b091712ee20e92c8864f1e80a0,3754
+
+flags:
+  process:
+    os-string: true
 
 allow-newer: true
 
 allow-newer-deps:
 - partial-order
+- process # requires filepath <1.5
