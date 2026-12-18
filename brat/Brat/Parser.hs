@@ -665,7 +665,7 @@ instance FCStream [BToken] where
 
 parseArgumentRow :: String -> Either SrcErr (WC Flat)
 parseArgumentRow s = addSrcContext "<expr>" s $ do
-  toks <- first (wrapParseErr LexErr) (M.parse lex "<expr>" s)
+  toks <- first (wrapParseErr LexErr) (MP.parse lex "<expr>" s)
   btoks <- brackets toks
   first (wrapParseErr ParseErr) (parse maybeExpr "<expr>" btoks)
  where
