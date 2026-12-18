@@ -1,7 +1,7 @@
 xs :: List(Int)
 xs = [0,1,2]
 
---!exec [0, 1, 2]
+--!exec v[0,1,2]
 xs' :: List(Int)
 xs' = let ys = xs in ys
 
@@ -39,7 +39,7 @@ nums = let xs = map(inc, xs) in xs
 nums' :: List(Int)
 nums' = let xs = map(inc, [0,2,3]) in xs
 
---!exec [2, 3, 4]
+--!exec v[2,3,4]
 nums'' :: List(Int)
 nums'' = let i2 = {inc; inc} in map(i2, xs)
 

@@ -10,7 +10,7 @@ copy = Ty, x => x, x
 swap(Ty :: *, agneta :: Ty, bjorn :: Ty) -> (benny :: Ty), (annefried :: Ty)
 swap = Ty, a, b => b, a
 
---!exec 3 --> []
+--!exec 3 --> t[]
 discardNat(value :: Nat) -> []
 discardNat = x => []
 

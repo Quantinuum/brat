@@ -1,5 +1,5 @@
 -- `cons` but as a function
---!exec 2, [3, 5] --> [2, 3, 5]
+--!exec 2, [3, 5] --> v[2,3,5]
 mkList(head :: Int, tail :: List(Int)) -> List(Int)
 mkList(x,xs) = cons(x,xs)
 
@@ -9,7 +9,7 @@ wrongOrder = [2,3,4], 1
 -- mkList(wrongOrder) yields a type error
 
 -- But we can swap it's arguments by *pulling* start to the first position:
---!exec [1, 2, 3, 4]
+--!exec v[1,2,3,4]
 myList :: List(Int)
 myList = let start:x, xs = wrongOrder in mkList(x, xs)
 
@@ -20,7 +20,7 @@ lam(good:x, y) = x
 
 -- We can also swap the order in which we specify our outputs,
 -- by *pulling* one of their ports to the start
---!exec 1, [2, 3, 4]
+--!exec 1, v[2,3,4]
 rightOrder :: (start :: Int), (end :: List(Int))
 rightOrder = end:[2,3,4], 1
 

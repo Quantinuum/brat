@@ -19,20 +19,20 @@ id2'(Nat, Nat) -> Nat, Nat
 id2' = f,f; g,g
 
 -- Compose forced juxtapositions of nouns
---!exec 3, [2] --> 3, [2]
+--!exec 3, [2] --> 3, v[2]
 id2a :: { Nat, VNat -> Nat, VNat }
 id2a = { (f,g); g,f }
 
---!exec 4, [1] --> 4, [1]
+--!exec 4, [1] --> 4, v[1]
 id2b :: { Nat, VNat -> Nat, VNat }
 id2b = { f,g; (g,f) }
 
---!exec 3, [5] --> 3, [5]
+--!exec 3, [5] --> 3, v[5]
 id2c :: { Nat, VNat -> Nat, VNat }
 id2c = { (f,g); (g,f) }
 
 -- Note brackets here; without them, would be parsed as (|, f()); (g(), |)
---!exec [2], 3, 5 --> [2], 3, 5
+--!exec [2], 3, 5 --> v[2], 3, 5
 mixture :: { VNat, Nat, Nat -> VNat, Nat, Nat }
 mixture = { |, (f; g), | }
 
@@ -53,28 +53,28 @@ funky_application' :: { a :: Nat, b :: Nat -> Nat }
 funky_application' = x, y => x, y |> addn
 
 --!exec <thunk>
---!exec --> [1]
+--!exec --> v[1]
 int :: { -> VNat }
 int = { => ([1] :: VNat) }
 
 --!exec <thunk>
---!exec --> [1]
+--!exec --> v[1]
 int2 :: { -> VNat }
 int2 = { => |([1] :: VNat) } -- identity converts between KVerb and UVerb
 
---!exec [1]
+--!exec v[1]
 int' :: VNat
 int' = [(1 :: Nat)]
 
---!exec [1]
+--!exec v[1]
 int2' :: VNat
 int2' = [|(1 :: Nat)]
 
---!exec 3 --> 3, [3]
+--!exec 3 --> 3, v[3]
 port_pull(Nat) -> n :: Nat, i :: VNat
 port_pull = { x => i:(x, x |> f, |) }
 
---!exec 3 --> 3, [3]
+--!exec 3 --> 3, v[3]
 port_pull' :: { Nat -> nat :: Nat, int :: VNat }
 port_pull' = x => int:(x, x |> f, |)
 
@@ -82,7 +82,7 @@ port_pull' = x => int:(x, x |> f, |)
 addi(VNat, VNat) -> Nat
 addi = { g, g; addn }
 
---!exec 2, 3, [5] --> [2], 3, [5]
+--!exec 2, 3, [5] --> v[2], 3, v[5]
 juxt_in_comp2 :: { Nat, Nat, VNat -> VNat, Nat, VNat}
 juxt_in_comp2 = { f,f,| ; |,g,| }
 

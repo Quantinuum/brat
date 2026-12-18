@@ -16,8 +16,8 @@ falses = [false, false, false]
 mkftwo' :: Nat
 mkftwo' = eatsfull(!, falses)
 
---!exec 0, [1], [2] --> [1, 2]
---!exec 1, [2, 4], [3, 5] --> [3, 2, 5, 4]
+--!exec 0, [1], [2] --> v[1,2]
+--!exec 1, [2, 4], [3, 5] --> v[3,2,5,4]
 g(n :: #, Vec(Nat, succ(full(n))), Vec(Nat, succ(full(n)))) -> Vec(Nat, succ(full(succ(n))))
 g(0, [x], [y]) = [x, y]
 g(_, xs, ys) = ys =%= xs
