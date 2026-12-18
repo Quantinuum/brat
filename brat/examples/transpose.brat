@@ -1,0 +1,38 @@
+--transpose<n,m> : n of m of T -> m of n of T
+--transpose [] = rep [] -- 0 of m of T -> m of 0 of T
+--transpose (r ,- rs) =
+--  transpose rs -> ts; -- m of (n-1 of T)
+--  zip r ts -> ps; -- m of (T, n-1 of T)
+--  map cons ps
+
+
+
+replicate(n :: #, T :: *, x :: T) -> Vec(T,n)
+replicate(0, _, _) = []
+replicate(succ(_), _, x) = x ,- replicate(!, !, x)
+
+zip(n :: #, T :: *, U :: *, xs :: Vec(T,n), ys :: Vec(U,n)) -> Vec([T,U],n)
+zip(0, _, _, [], []) = []
+zip(succ(_), _, _, (x ,- xs), (y ,- ys)) = [x,y] ,- zip(!, !, !, xs, ys)
+
+cons'(T :: *, n :: #) -> {T, Vec(T,n) -> Vec(T,succ(n))}
+cons'(_, _) = {x, xs => x ,- xs}
+
+--!exec 2, 3, Nat, [[2, 4, 6], [1, 3, 5]] --> [[2, 1], [4, 3], [6, 5]]
+transpose(n :: #, m :: #, T :: *, xs :: Vec(Vec(T,m),n)) -> Vec(Vec(T,n),m)
+transpose(_, _, _, []) = replicate(!, !, [])
+transpose(_, m, _, (r ,- rs)) =
+  -- for now `of` does not accept !
+  (m of cons'(!, !))(r, transpose(!, !, !, rs))
+
+repeat(n :: #, T :: $, { -o T}) -> { -o Vec(T,n)}
+repeat(0, _, _) = { => []}
+repeat(succ(_), _, f) = { => f() ,- repeat(!, !, f)()}
+
+kcons(T :: $, n :: #) -> {T, Vec(T,n) -o Vec(T,succ(n))}
+kcons(_, _) = {x, xs => x ,- xs}
+
+transpose2(n :: #, m :: #, T :: $) -> {Vec(Vec(T,m),n) -o Vec(Vec(T,n), m)}
+transpose2(0, _ , _) = { [] => repeat(!, !, { => []})() }
+transpose2(succ(_), m, _) = { (r ,- rs) =>
+            (m of kcons(!, !))(r, transpose2(!, !, !)(rs)) }
