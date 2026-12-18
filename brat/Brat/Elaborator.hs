@@ -196,6 +196,7 @@ elaborate' FIdentity = pure $ SomeRaw' RIdentity
 elaborate' FUnderscore = Left (dumbErr (InternalError "Unexpected '_'"))
 elaborate' FFanOut = pure $ SomeRaw' RFanOut
 elaborate' FFanIn = pure $ SomeRaw' RFanIn
+elaborate' (FSeq row) = SomeRaw' . RSeq <$> elabIO row
 
 elaborateBratType :: WC (KindOr Flat) -> Either Error (WC (KindOr (Raw Chk Noun)))
 elaborateBratType (WC fc (Left k)) = pure (WC fc (Left k))

@@ -1,4 +1,4 @@
-{-# LANGUAGE ApplicativeDo #-}
+{-# LANGUAGE ApplicativeDo, TypeApplications #-}
 
 module Brat.Checker (checkBody
                     ,check
@@ -11,7 +11,7 @@ module Brat.Checker (checkBody
                     ,CheckConstraints
                     ) where
 
-import Control.Monad (foldM, forM, zipWithM_)
+import Control.Monad (foldM, forM, when, zipWithM_)
 import Control.Monad.Freer
 import Data.Bifunctor
 import Data.Foldable (for_)
@@ -21,6 +21,7 @@ import Data.List.NonEmpty (NonEmpty(..))
 import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as M
 import Data.Maybe (fromJust)
+import qualified Data.Set as S
 import Data.Traversable (for)
 import Data.Type.Equality ((:~:)(..), testEquality)
 import Prelude hiding (filter)
@@ -32,6 +33,7 @@ import Brat.Checker.SolveHoles (typeEq)
 import Brat.Checker.SolvePatterns (argProblems, argProblemsWithLeftovers, solve, typeOfEnd, Solution)
 import Brat.Checker.Types
 import Brat.Constructors
+import Brat.Constructors.Patterns
 import Brat.Error
 import Brat.Eval
 import Brat.FC hiding (end)
@@ -708,6 +710,110 @@ check' (Hope ident) ((), (tgt@(NamedPort bang _), ty):unders) = case (?my, ty) o
     pure (((), ()), ((), unders))
   (Braty, Right _ty) -> typeErr "Can only infer kinded things with !"
   (Kerny, _) -> typeErr "Won't infer kernel typed !"
+check' (Seq seq) ((), (tgt, ty):unders) = case (?my, ty) of
+  -- The `Seq` has to be a tuple type
+  (Braty, Left k@(Star [])) -> do
+    kindCheck [(tgt, k)] (Seq seq)
+    pure (((), ()), ((), unders))
+  (Braty, Left (Dollar [])) -> error "kernel tuple type"
+  _ -> do
+    ty <- evalBinder ?my ty
+    (((),()),((),unders)) <$ checkSeq ?my (tgt,ty) seq
+ where
+  juxtaposeElems :: FC -> TypeRow (WC (KindOr (Term Chk Noun))) -> Checking (WC (Term Chk Noun))
+  juxtaposeElems fc [] = pure (WC fc Empty)
+  juxtaposeElems fc (elem:elems) = localFC fc $ do
+    elem <- mkTmElem elem
+    elems <- juxtaposeElems fc elems
+    pure (WC fc (elem :|: elems))
+--  juxtaposeElems _ (Anon (WC fc (Left k)):_) = localFC fc $ typeErr $ "Unexpected kind in sequence"
+--  juxtaposeElems _ (Named _ (WC fc (Left k)):_) = localFC fc $ typeErr $ "Unexpected kind in sequence"
+--  juxtaposeElems fc (Anon tm@(WC _ (Right _)):rest) = WC fc (tm :|: juxtaposeElems fc rest)
+--  juxtaposeElems fc (Named nm tm@(WC inFc (Right tm)):rest) =
+--    let ann = WC inFC (Var (plain nm)) ::: [Anon (Right tm)]
+--    in  WC inFC ann :|: juxtaposeElems fc rest
+
+
+  checkSeq :: Modey m
+           -> (Tgt, BinderType m)
+           -> TypeRow (WC (KindOr (Term Chk Noun)))
+           -> Checking ()
+  checkSeq my (_, bty) []
+   | Just (VTup my' R0) <- binderIsType my bty
+   , Just Refl <- modeEqOrBust my my' = pure ()
+  checkSeq my (tgt, bty) elems
+   | Just ty@(VTup my' ro) <- binderIsType my bty
+   , Just Refl <- modeEqOrBust my my' = do
+   let len = roTopM my Zy ro
+       vc = Thinning (thEmpty len)
+   case varChangerThroughRo vc ro of
+     Some (_ :* outRo) -> do
+       (_, unders, [(danglingTup,_)], _) <- anext "entuple" Entuple (S0, Some (Zy :* S0))
+                                            ro (RPr ("tuple", VTup ?my outRo) R0)
+       fc <- req AskFC
+       elemsJuxt <- juxtaposeElems fc elems
+       (((), ()), ((), [])) <- check elemsJuxt ((), unders)
+       wire (danglingTup, ty, tgt)
+   -- In the Vec case, we should demand that the size is a constant, because we
+   -- have a fixed number of elements.
+   | Just ty@(TVec elemTy size) <- binderIsType my bty
+   = eval S0 size >>= \case
+     VNum nv
+      -- For a nice error message when the length of the Seq is wrong
+      | Just n <- numValIsConstant nv
+      , n /= fromIntegral (length elems)
+      -> typeErr (unwords ["Mismatched length: type says"
+                          ,show n ++ ","
+                          ,"but got"
+                          ,show (length elems)
+                          ,"elements"])
+      | otherwise -> do
+        let sizeEnds = depEnds nv
+        when (not (null sizeEnds)) $
+          mkYield "vecSize" (S.fromList (depEnds nv))
+        (VNum nv) <- eval S0 (VNum nv)
+        src <- buildNatVal nv
+        pred <- endVal Nat <$> makePred (toEnd src)
+        (_, [headUnder,tailUnder], [(dangling,_)], _) <-
+          anext "seqcons" (Constructor CCons)
+          (S0, Some (Zy :* S0))
+          (RPr ("head", elemTy) (RPr ("tail", TVec elemTy pred) (R0 :: Ro m Z Z)))
+          (RPr ("vec", TVec (elemTy) (VNum (nPlus 1 nv))) (R0 :: Ro m Z Z))
+        case elems of
+          [] -> pure () -- Length is 0 or we would've failed at the top
+          (elem:elems) -> do
+           elem <- mkTmElem elem
+           check elem ((), [headUnder])
+           checkSeq my tailUnder elems
+           wire (dangling, ty, tgt)
+     _ -> typeErr "Non-constant vector size"
+
+
+  checkSeq Braty (tgt, Right ty@(TList elemTy)) (elem:elems) = do
+    (_, [headUnder,(hungryTl,_)], [(dangling,_)], _) <-
+      next "seqcons" (Constructor CCons)
+      (S0, Some (Zy :* S0))
+      (RPr ("head", elemTy) (RPr ("tail", TList elemTy) R0))
+      (RPr ("list", TList elemTy) R0)
+    checkSeq Braty (hungryTl, Right (TList elemTy)) elems
+    elem <- mkTmElem elem
+    (((),()),((),[])) <- check elem ((), [headUnder])
+    wire (dangling, ty, tgt)
+  checkSeq Kerny (_, TList _) _ = typeErr "Unexpected: List type in kernel context"
+  checkSeq my arg elems = error $ unlines ["checkSeq", modily my (show arg), show elems]
+
+
+  mkTmElem :: TypeRowElem (WC (KindOr (Term Chk Noun))) -> Checking (WC (Term Chk Noun))
+  mkTmElem (Anon (WC _ (Left _))) = typeErr "Unexpected kind"
+  mkTmElem (Anon (WC fc (Right ty))) = pure (WC fc ty)
+  mkTmElem (Named x (WC fc tyK)) = let var = WC fc (Emb (WC fc (Var (plain x))))
+                                   in  pure (WC fc (Emb (WC fc (var ::: [Anon tyK]))))
+
+  binderIsType :: Modey m -> BinderType m -> Maybe (Val Z)
+  binderIsType Braty (Right ty) = Just ty
+  binderIsType Braty (Left _) = Nothing
+  binderIsType Kerny ty = Just ty
+
 check' tm _ = error $ "check' " ++ show tm
 
 
@@ -964,6 +1070,17 @@ kindCheck ((hungry, Star []):unders) (K (ss :-> ts)) = do
         let val = VFun Kerny (ss :->> ts)
         defineTgt' "kind3" hungry val
         pure ([val], unders)
+kindCheck ((hungry, Star []):unders) (Seq ro) = kindCheckRow Braty "tuple" (fmap unWC <$> ro) >>= \case
+  Some ro -> do
+    let val = VTup Braty ro
+    defineTgt' "kind4tuple" hungry val
+    pure ([val], unders)
+--kindCheck ((hungry, Dollar []):unders) (Seq ro) = kindCheckRow Kerny "tuple" (fmap unWC <$> ro) >>= \case
+--  Some ro -> do
+--    let val = VTup Kerny ro
+--    defineTgt' "kind4tuple" hungry val
+--    pure ([val], unders)
+
 
 -- N.B. This code is currently only called for checking the validity of type aliases
 --

@@ -44,7 +44,6 @@ defaultConstructors = M.fromList
   ,(CNil, M.fromList
      [(CList, CArgs [VPVar] (Sy Zy) (REx ("elementType", Star []) R0) R0)
      ,(CVec, CArgs [VPVar, VPNum NP0] (Sy Zy) (REx ("elementType", Star []) R0) R0)
-     ,(CNil, CArgs [] Zy R0 R0)
      ])
   ,(CCons, M.fromList
      [(CList, CArgs [VPVar] (Sy Zy)
@@ -55,11 +54,6 @@ defaultConstructors = M.fromList
        (REx ("elementType", Star []) (REx ("tailLength", Nat) R0))
        (RPr ("head", VApp (VInx (VS VZ)) B0)
         (RPr ("tail", TVec (VApp (VInx (VS VZ)) B0) (VNum $ nVar (VInx VZ))) R0)))
-     ,(CCons, CArgs [VPVar, VPVar] (Sy (Sy Zy))
-       (REx ("headTy", Star [])
-        (REx ("tailTy", Star []) R0))
-       (RPr ("head", VApp (VInx (VS VZ)) B0)
-        (RPr ("tail", VApp (VInx VZ) B0) R0)))
      ])
   ,(CSnoc, M.fromList
      [(CList, CArgs [VPVar] (Sy Zy)

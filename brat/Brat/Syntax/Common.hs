@@ -39,7 +39,8 @@ module Brat.Syntax.Common (PortName,
                            pattern Dollar,
                            pattern Star,
                            Precedence(..),
-                           TypeAliasF(..)
+                           TypeAliasF(..),
+                           modeEqOrBust
                           ) where
 
 import Brat.FC
@@ -233,3 +234,8 @@ data Precedence
  deriving (Bounded, Enum, Eq, Ord, Show)
 
 data TypeAliasF tm = TypeAlias FC QualName [(PortName,TypeKind)] tm deriving Show
+
+modeEqOrBust :: Modey m1 -> Modey m2 -> Maybe (m1 :~: m2)
+modeEqOrBust Braty Braty = Just Refl
+modeEqOrBust Kerny Kerny = Just Refl
+modeEqOrBust _ _ = Nothing

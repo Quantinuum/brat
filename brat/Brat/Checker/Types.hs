@@ -25,6 +25,13 @@ import Data.Kind (Type)
 import qualified Data.Map as M
 import qualified Data.Set as S
 
+{-
+type family BinderVal (m :: Mode) (BinderType m) :: Val Z where
+  BinderVal Kerny ty = Val Z
+  BinderVal Braty (Right ty) = Val Z
+  BinderVal Braty (Left ty) = Void
+-}
+
 -- Inputs against which a term is checked
 type family Overs (m :: Mode) (k :: Kind) :: Type where
   Overs m Noun = ()
